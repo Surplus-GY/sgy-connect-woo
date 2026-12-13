@@ -3,7 +3,7 @@
  * WP-CLI commands (STORE_CONNECT_BLUEPRINT.md §6): health check, bulk import and force sync from the
  * command line, for stores that prefer scripting or a large one-off import.
  *
- *   wp sgy connect [--key=<id>] [--secret=<secret>] [--url=<base>] [--require-callback]
+ *   wp sgy connect [--key=<id>] [--secret=<secret>] [--base-url=<base>] [--require-callback]
  *   wp sgy health
  *   wp sgy import [--limit=50]
  *   wp sgy force-sync
@@ -39,8 +39,9 @@ class SGY_Connect_CLI
      * [--secret=<secret>]
      * : The matching secret. Uses the saved one if omitted.
      *
-     * [--url=<base>]
-     * : Override the Surplus base URL. Only for local or self-hosted testing; a live key already
+     * [--base-url=<base>]
+     * : Override the Surplus base URL. (Not --url: WP-CLI keeps --url for itself as the site address,
+     *   so a command option of that name never reaches the command.) Only for local or self-hosted testing; a live key already
      *   points at production and a test key at staging. Only a test key may use another host; a
      *   live key accepts only https on surplusgy.com or surplus.gy.
      *
@@ -62,11 +63,11 @@ class SGY_Connect_CLI
         if (isset($assoc['secret'])) {
             update_option('sgy_connect_secret', trim((string) $assoc['secret']));
         }
-        if (isset($assoc['url'])) {
-            $url = rtrim(trim((string) $assoc['url']), '/');
+        if (isset($assoc['base-url'])) {
+            $url = rtrim(trim((string) $assoc['base-url']), '/');
             $environment = ( new SGY_Connect_Client() )->environment(); // the key just saved, or the old one
             if ($url !== '' && ! SGY_Connect_Client::base_allowed($url, $environment)) {
-                WP_CLI::error('Only a test key (sgy_test_) can be pointed at another host; a live key accepts only https on surplusgy.com or surplus.gy. The --url was not saved.');
+                WP_CLI::error('Only a test key (sgy_test_) can be pointed at another host; a live key accepts only https on surplusgy.com or surplus.gy. The --base-url was not saved.');
             }
             update_option('sgy_connect_base_override', $url);
         }
