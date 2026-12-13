@@ -16,6 +16,12 @@ class SGY_Connect_Webhook
 {
     const ROUTE = 'sgy-connect/v1';
 
+    /** Signatures older than this (seconds either side of now) are refused as stale. */
+    const WINDOW = 300;
+
+    /** wp_options prefix for the signatures already accepted inside the window. */
+    const SEEN_PREFIX = 'sgy_connect_seen_';
+
     /**
      * The callback URL Surplus should POST events to for this store.
      *
@@ -90,12 +96,32 @@ class SGY_Connect_Webhook
         $raw = $request->get_body();
         $timestamp = (string) $request->get_header('X-SGY-Timestamp');
         $signature = (string) $request->get_header('X-SGY-Signature');
-        if ($timestamp === '' || $signature === '' || abs(time() - (int) $timestamp) > 300) {
+        if ($timestamp === '' || $signature === '' || abs(time() - (int) $timestamp) > self::WINDOW) {
             return new WP_REST_Response(['ok' => false, 'error' => 'bad_timestamp'], 401);
         }
         $expected = hash_hmac('sha256', $timestamp . "\n" . $raw, $secret);
         if (! hash_equals($expected, $signature)) {
             return new WP_REST_Response(['ok' => false, 'error' => 'bad_signature'], 401);
+        }
+
+        // Replay check. A signed delivery stays valid for the whole window, so without this anyone who
+        // captured one could post it again and, for example, put back stock that a later sale lowered.
+        // Each accepted signature is recorded once and a second copy is refused.
+        //
+        // Keyed on the signature, not on a "newest timestamp seen" watermark, because Surplus does not
+        // deliver in order: events are queued jobs run by several workers, timestamps are whole seconds,
+        // and a failed delivery is retried minutes later. A watermark would refuse those genuine
+        // deliveries. Every genuine delivery has its own signature (each body carries its own
+        // correlation id and a retry is signed afresh), so only a byte-identical copy is refused.
+        SGY_Connect_Claim::prune(self::SEEN_PREFIX, time() - 2 * self::WINDOW);
+        $claimed = SGY_Connect_Claim::take(self::SEEN_PREFIX . strtolower($signature), (int) $timestamp);
+        if ($claimed === null) {
+            return new WP_REST_Response(['ok' => false, 'error' => 'storage_unavailable'], 503); // Surplus retries
+        }
+        if ($claimed === false) {
+            SGY_Connect_Logger::log('inbound', 'webhook', 'error', 'refused a repeated delivery (replay)', (string) $request->get_header('X-SGY-Delivery'));
+
+            return new WP_REST_Response(['ok' => false, 'error' => 'replayed'], 409);
         }
 
         $body = json_decode($raw, true);
