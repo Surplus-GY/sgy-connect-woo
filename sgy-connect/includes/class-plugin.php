@@ -12,6 +12,17 @@ class SGY_Connect_Plugin
 {
     const LOG_TABLE = 'sgy_connect_logs';
 
+    /** Daily housekeeping: prunes the sync log and expired webhook replay records. */
+    const DAILY_HOOK = 'sgy_connect_daily_maintenance';
+
+    /**
+     * Sync log rows are kept for 30 days. The log screen shows only the newest rows, and a vendor
+     * chasing a problem does so within days; a month covers a late complaint and a monthly stock
+     * check, and bounds the table to roughly a month of activity instead of letting it grow for ever.
+     * Surplus keeps its own copy of every event under the same correlation id.
+     */
+    const LOG_RETENTION_DAYS = 30;
+
     /** @var SGY_Connect_Plugin */
     private static $instance;
 
@@ -54,6 +65,29 @@ class SGY_Connect_Plugin
         if (defined('WP_CLI') && WP_CLI) {
             WP_CLI::add_command('sgy', 'SGY_Connect_CLI');
         }
+
+        // Scheduled here rather than only on activation, because an update through the updater does
+        // not run the activation hook: a store that updates from 0.6.2 gets the schedule on next load.
+        add_action(self::DAILY_HOOK, [__CLASS__, 'daily_maintenance']);
+        if (! wp_next_scheduled(self::DAILY_HOOK)) {
+            wp_schedule_event(time() + HOUR_IN_SECONDS, 'daily', self::DAILY_HOOK);
+        }
+    }
+
+    /** Delete sync log rows past the retention period, in batches so no single query holds a long lock. */
+    public static function daily_maintenance()
+    {
+        global $wpdb;
+        $table = self::log_table();
+        $cutoff = gmdate('Y-m-d H:i:s', time() - self::LOG_RETENTION_DAYS * DAY_IN_SECONDS);
+        for ($i = 0; $i < 50; $i++) {
+            $deleted = $wpdb->query($wpdb->prepare("DELETE FROM {$table} WHERE created_at < %s ORDER BY id LIMIT 5000", $cutoff));
+            if (! $deleted) {
+                break;
+            }
+        }
+
+        SGY_Connect_Claim::prune(SGY_Connect_Webhook::SEEN_PREFIX, time() - 2 * SGY_Connect_Webhook::WINDOW);
     }
 
     public static function log_table()
@@ -93,5 +127,6 @@ class SGY_Connect_Plugin
         if (function_exists('as_unschedule_all_actions')) {
             as_unschedule_all_actions('', [], 'sgy-connect');
         }
+        wp_clear_scheduled_hook(self::DAILY_HOOK);
     }
 }
