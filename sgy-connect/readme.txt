@@ -3,7 +3,7 @@ Contributors: surplusgy
 Requires at least: 6.0
 Tested up to: 6.6
 Requires PHP: 7.4
-Stable tag: 0.6.2
+Stable tag: 0.6.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -44,6 +44,15 @@ versions in the usual Plugins screen. To follow the staging (pre-release) channe
 `SGY_CONNECT_BETA` as true in wp-config.php.
 
 == Changelog ==
+
+= 0.6.3 =
+* Security update. Updates from Surplus GY are accepted once each; a repeated copy of the same message is refused.
+* Plugin updates are checked against a published SHA-256 fingerprint before they are installed, and an update that does not match is not installed.
+* Surplus GY receives only your published products, never drafts or private ones.
+* A live key only ever talks to Surplus GY's own addresses.
+* Safer display of product details on the Surplus GY screens in your dashboard.
+* A full catalogue import that keeps failing now stops after a few tries and tells you why, and only one full import runs at a time.
+* The sync log keeps the last 30 days and clears older entries automatically.
 
 = 0.6.2 =
 * Adds `wp sgy connect`, so a store can be connected from the command line instead of only by pressing Test connection in the dashboard. Useful if you script your setup, or run more than one shop.
