@@ -61,10 +61,22 @@ jobs:
           ls -la sgy-connect*.zip
           unzip -l "sgy-connect-${GITHUB_REF_NAME}.zip" | head -5
 
+      - name: Publish a SHA-256 digest beside each zip
+        # The plugin's updater (0.6.3 and later) downloads <zip>.sha256 and refuses to install a package
+        # whose digest does not match, or one with no digest at all. A release without these files can
+        # never be installed by the updater, so this step is not optional.
+        run: |
+          for f in "sgy-connect-${GITHUB_REF_NAME}.zip" sgy-connect.zip; do
+            sha256sum "$f" > "$f.sha256"
+            cat "$f.sha256"
+          done
+
       - name: Attach zips to the release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             sgy-connect-*.zip
             sgy-connect.zip
+            sgy-connect-*.zip.sha256
+            sgy-connect.zip.sha256
           generate_release_notes: true

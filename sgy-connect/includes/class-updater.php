@@ -4,6 +4,10 @@
  * vendor's WP admin offers the update; a marked pre-release serves as the staging channel (opt-in via a
  * constant). No wordpress.org listing needed. Reads the public Releases API; no token required for a
  * public repo, and the check is cached to respect rate limits.
+ *
+ * Since 0.6.3 every package is checked against the SHA-256 digest the release workflow publishes beside
+ * it before WordPress unpacks it (verified_download). 0.6.2 and earlier install without that check, so
+ * the step up to 0.6.3 is the last unchecked one.
  */
 
 if (! defined('ABSPATH')) {
@@ -21,6 +25,67 @@ class SGY_Connect_Updater
         add_filter('pre_set_site_transient_update_plugins', [$this, 'inject_update']);
         add_filter('plugins_api', [$this, 'plugin_info'], 20, 3);
         add_filter('upgrader_source_selection', [$this, 'fix_source_dir'], 10, 4);
+        add_filter('upgrader_pre_download', [$this, 'verified_download'], 10, 4);
+    }
+
+    /** Where this plugin's release zips are served from. Nothing else is installed as an update. */
+    const RELEASE_DOWNLOAD_PREFIX = 'https://github.com/' . self::REPO . '/releases/download/';
+
+    /**
+     * Download OUR update package ourselves and install it only if its SHA-256 matches the digest the
+     * release workflow published beside it (`<zip name>.sha256`). Anything else fails closed: no
+     * digest, an unreadable digest, a package outside this repository's releases, or a mismatch all
+     * stop the update with an error, and nothing is unpacked.
+     *
+     * Returning a local file path makes WordPress skip its own download and use ours; returning
+     * $reply unchanged leaves every other plugin's update alone.
+     */
+    public function verified_download($reply, $package, $upgrader = null, $hook_extra = [])
+    {
+        if ($reply !== false || ! $this->is_our_package($package, $hook_extra)) {
+            return $reply;
+        }
+        if (strpos((string) $package, self::RELEASE_DOWNLOAD_PREFIX) !== 0) {
+            return new WP_Error('sgy_connect_package_refused', 'Surplus GY Connect updates are only installed from the plugin\'s own GitHub releases.');
+        }
+
+        $digest = wp_remote_get($package . '.sha256', ['timeout' => 15, 'headers' => ['User-Agent' => 'sgy-connect']]);
+        $expected = '';
+        if (! is_wp_error($digest) && (int) wp_remote_retrieve_response_code($digest) === 200
+            && preg_match('/^\s*([a-f0-9]{64})\b/i', (string) wp_remote_retrieve_body($digest), $m)) {
+            $expected = strtolower($m[1]);
+        }
+        if ($expected === '') {
+            return new WP_Error('sgy_connect_digest_missing', 'The update was not installed: its SHA-256 digest could not be read, so the download cannot be checked.');
+        }
+
+        if (! function_exists('download_url')) {
+            require_once ABSPATH . 'wp-admin/includes/file.php';
+        }
+        $file = download_url($package, 300);
+        if (is_wp_error($file)) {
+            return $file;
+        }
+
+        $actual = hash_file('sha256', $file);
+        if (! is_string($actual) || ! hash_equals($expected, strtolower($actual))) {
+            @unlink($file);
+            SGY_Connect_Logger::log('outbound', 'plugin_update', 'error', 'update refused: package digest mismatch');
+
+            return new WP_Error('sgy_connect_digest_mismatch', 'The update was not installed: the downloaded file does not match its published SHA-256 digest.');
+        }
+
+        return $file;
+    }
+
+    /** Is this download the update of this plugin (by the upgrader's context, or by the package URL)? */
+    private function is_our_package($package, $hook_extra)
+    {
+        if (is_array($hook_extra) && ! empty($hook_extra['plugin']) && $hook_extra['plugin'] === SGY_CONNECT_BASENAME) {
+            return true;
+        }
+
+        return is_string($package) && strpos($package, 'github.com/' . self::REPO . '/') !== false;
     }
 
     /**
@@ -78,18 +143,30 @@ class SGY_Connect_Updater
         return $data;
     }
 
-    /** Prefer an attached built .zip asset; fall back to the source zipball. */
+    /**
+     * The built .zip asset that has a published `.sha256` digest beside it, or '' when there is none.
+     * The source zipball is no longer a fallback: it has no digest, so verified_download() would
+     * refuse it, and offering an update that can only fail helps nobody.
+     */
     private function zip_url($release)
     {
-        if (! empty($release['assets'])) {
-            foreach ($release['assets'] as $asset) {
-                if (isset($asset['name']) && substr($asset['name'], -4) === '.zip' && ! empty($asset['browser_download_url'])) {
-                    return $asset['browser_download_url'];
-                }
+        if (empty($release['assets']) || ! is_array($release['assets'])) {
+            return '';
+        }
+        $names = [];
+        foreach ($release['assets'] as $asset) {
+            if (isset($asset['name'])) {
+                $names[$asset['name']] = true;
+            }
+        }
+        foreach ($release['assets'] as $asset) {
+            if (isset($asset['name']) && substr($asset['name'], -4) === '.zip' && ! empty($asset['browser_download_url'])
+                && isset($names[$asset['name'] . '.sha256'])) {
+                return $asset['browser_download_url'];
             }
         }
 
-        return isset($release['zipball_url']) ? $release['zipball_url'] : '';
+        return '';
     }
 
     public function inject_update($transient)
