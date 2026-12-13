@@ -249,6 +249,7 @@
                 var txt = 'Imported ' + Math.min(j.done || 0, total) + ' of ' + total + (j.errors ? ' (' + j.errors + ' skipped)' : '');
                 if (j.status === 'done') { txt += ' — all done.'; if (pollTimer) { clearInterval(pollTimer); } load(); }
                 else if (j.status === 'cancelled') { txt = 'Import stopped.'; if (pollTimer) { clearInterval(pollTimer); } }
+                else if (j.status === 'failed') { txt = j.message || 'Import stopped after repeated errors.'; if (pollTimer) { clearInterval(pollTimer); } }
                 else { txt += '…'; }
                 $('#sgy-bulk-text').text(txt);
             });

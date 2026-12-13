@@ -52,10 +52,10 @@ class SGY_Connect_Client
      * May a store whose key is for $environment send its requests to $url?
      *
      * A test key may use any base, which is how local and CI testing works. Any other key (live, or one
-     * with no recognised prefix) may only be
-     * pointed at https on surplusgy.com, surplus.gy or a subdomain of either: every request carries the
-     * key's signature and the webhook registration carries the webhook secret, so an override aimed at
-     * a foreign host would hand that host the store's credentials.
+     * with no recognised prefix) may only be pointed at https on surplusgy.com, surplus.gy or a
+     * subdomain of either: every request carries the key's signature and the webhook registration
+     * carries the webhook secret, so an override aimed at a foreign host would hand that host the
+     * store's credentials.
      */
     public static function base_allowed($url, $environment)
     {
