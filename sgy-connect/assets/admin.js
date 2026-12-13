@@ -33,9 +33,9 @@
         });
         var $out = $('#sgy-mappings-result').text('…');
         post('sgy_connect_save_mappings', { mappings: mappings }).done(function (r) {
-            $out.html(r && r.success
-                ? '<span style="color:#15803d">✔ Saved ' + (r.data.saved || 0) + ' mappings</span>'
-                : '<span style="color:#b91c1c">✗ ' + ((r && r.data && r.data.message) || 'Failed') + '</span>');
+            $out.empty().append(r && r.success
+                ? $('<span>').css('color', '#15803d').text('✔ Saved ' + (r.data.saved || 0) + ' mappings')
+                : $('<span>').css('color', '#b91c1c').text('✗ ' + ((r && r.data && r.data.message) || 'Failed')));
         });
     });
 
@@ -105,7 +105,14 @@
         if (!$list.length) { return; }
         var page = 1, search = '', category = '0', sort = 'newest', categoriesLoaded = false;
 
-        function esc(s) { return $('<div>').text(s === null || s === undefined ? '' : s).html(); }
+        // Escapes for text AND for a quoted attribute: & < > " and ' all become entities. The old
+        // version serialised through innerHTML, which leaves quotes alone, so an image URL or category
+        // id containing a double quote could break out of src="..." or value="..." and run script.
+        function esc(s) {
+            return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (ch) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+            });
+        }
 
         function fillCategories(cats) {
             if (categoriesLoaded || !cats || !cats.length) { return; }
