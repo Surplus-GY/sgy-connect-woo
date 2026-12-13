@@ -4,10 +4,11 @@ name: Build release zip
 # built-in updater points at these Releases, so every vendor's WordPress offers the update. A pre-release
 # tag (e.g. v0.2.0-beta1 marked "pre-release") serves the staging channel (SGY_CONNECT_BETA stores opt in).
 
+# Started by hand only (machine rule, 19 November 2026: no workflow runs on a push or a tag). The normal route is
+# scripts/build-release.sh on the Surplus machine, which builds the same files and attaches them with gh. To use
+# this workflow instead, create the release first, then run it on the tag: gh workflow run build-release.yml --ref vX.Y.Z
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
