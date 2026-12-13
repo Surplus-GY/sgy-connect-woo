@@ -66,6 +66,11 @@ class SGY_Connect_Catalog_Endpoint
         if (! empty($ids)) {
             $products = [];
             foreach ($ids as $pid) {
+                // Published products only, the same rule as the browse list below. Without it a holder of
+                // the store secret could read drafts, private and trashed products by guessing ids.
+                if (get_post_type($pid) !== 'product' || get_post_status($pid) !== 'publish') {
+                    continue;
+                }
                 $row = $this->row($importer, $pid);
                 if ($row) {
                     $products[] = $row;
