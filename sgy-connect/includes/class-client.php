@@ -45,13 +45,47 @@ class SGY_Connect_Client
         return 'unknown';
     }
 
+    /** Hosts a live key may be pointed at by the base override: Surplus's own domains only. */
+    const LIVE_HOSTS = ['surplusgy.com', 'surplus.gy'];
+
+    /**
+     * May a store whose key is for $environment send its requests to $url?
+     *
+     * A test key may use any base, which is how local and CI testing works. Any other key (live, or one
+     * with no recognised prefix) may only be
+     * pointed at https on surplusgy.com, surplus.gy or a subdomain of either: every request carries the
+     * key's signature and the webhook registration carries the webhook secret, so an override aimed at
+     * a foreign host would hand that host the store's credentials.
+     */
+    public static function base_allowed($url, $environment)
+    {
+        if ($environment === 'staging') {
+            return true;
+        }
+        $parts = wp_parse_url((string) $url);
+        if (! is_array($parts) || ($parts['scheme'] ?? '') !== 'https' || empty($parts['host'])
+            || isset($parts['user']) || isset($parts['pass'])) {
+            return false;
+        }
+        $host = strtolower(rtrim($parts['host'], '.'));
+        foreach (self::LIVE_HOSTS as $allowed) {
+            if ($host === $allowed || substr($host, -strlen('.' . $allowed)) === '.' . $allowed) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** The base URL to call, or '' when a live key has been pointed at a host it may not use. */
     private function base_url()
     {
         // A live key talks to production; anything else (test key) to staging. An explicit override is
-        // honoured for local development against a custom host.
-        $override = get_option('sgy_connect_base_override', '');
+        // honoured for local development against a custom host, and for a live key only on Surplus's
+        // own domains (base_allowed).
+        $override = (string) get_option('sgy_connect_base_override', '');
         if ($override !== '') {
-            return rtrim($override, '/');
+            return self::base_allowed($override, $this->environment()) ? rtrim($override, '/') : '';
         }
 
         return $this->environment() === 'live' ? self::PROD_BASE : self::STAGING_BASE;
@@ -133,7 +167,12 @@ class SGY_Connect_Client
             'body'        => $rawBody !== '' ? $rawBody : null,
         ];
 
-        $response = wp_remote_request($this->base_url() . $pathWithQuery, $args);
+        $base = $this->base_url();
+        if ($base === '') {
+            return ['ok' => false, 'status' => 0, 'data' => [], 'error' => 'base_override_refused'];
+        }
+
+        $response = wp_remote_request($base . $pathWithQuery, $args);
 
         if (is_wp_error($response)) {
             return ['ok' => false, 'status' => 0, 'data' => [], 'error' => $response->get_error_message()];

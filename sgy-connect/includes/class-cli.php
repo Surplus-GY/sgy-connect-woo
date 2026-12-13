@@ -41,7 +41,8 @@ class SGY_Connect_CLI
      *
      * [--url=<base>]
      * : Override the Surplus base URL. Only for local or self-hosted testing; a live key already
-     *   points at production and a test key at staging.
+     *   points at production and a test key at staging. Only a test key may use another host; a
+     *   live key accepts only https on surplusgy.com or surplus.gy.
      *
      * [--require-callback]
      * : Exit non-zero if Surplus will not accept this store's callback URL.
@@ -62,7 +63,12 @@ class SGY_Connect_CLI
             update_option('sgy_connect_secret', trim((string) $assoc['secret']));
         }
         if (isset($assoc['url'])) {
-            update_option('sgy_connect_base_override', rtrim(trim((string) $assoc['url']), '/'));
+            $url = rtrim(trim((string) $assoc['url']), '/');
+            $environment = ( new SGY_Connect_Client() )->environment(); // the key just saved, or the old one
+            if ($url !== '' && ! SGY_Connect_Client::base_allowed($url, $environment)) {
+                WP_CLI::error('Only a test key (sgy_test_) can be pointed at another host; a live key accepts only https on surplusgy.com or surplus.gy. The --url was not saved.');
+            }
+            update_option('sgy_connect_base_override', $url);
         }
 
         $client = new SGY_Connect_Client(); // re-read, so this reflects what was just saved
