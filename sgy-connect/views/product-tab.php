@@ -26,7 +26,7 @@ $missingCount = count($missing);
 <div id="sgy_connect_product_data" class="panel woocommerce_options_panel">
     <div class="options_group" style="padding:8px 12px">
         <?php if (! $sgyProductId) : ?>
-            <p><?php esc_html_e('This product has not been imported to Surplus GY yet. Use Surplus GY → Import products, then return here to complete it.', 'sgy-connect'); ?></p>
+            <p><?php esc_html_e('This product has not been imported to Surplus GY yet. Use Surplus GY → Send to Surplus, then return here to complete it.', 'sgy-connect'); ?></p>
         <?php else : ?>
             <p>
                 <strong><?php esc_html_e('Surplus GY status:', 'sgy-connect'); ?></strong>

@@ -32,8 +32,9 @@ You do not need to pause your shop, and nothing you do here changes what your ow
 
 ## 2. Install the plugin
 
-1. On your Surplus GY dashboard, open **Connected Stores**.
-2. Press **Download the WooCommerce plugin**. You get a `.zip` file. Do not unzip it.
+1. On your Surplus GY dashboard, open **Connected systems**. Beside WooCommerce press **Set up**. This opens
+   the **Connected stores** page.
+2. Press **Download the latest plugin**. You get a `.zip` file. Do not unzip it.
 3. In WordPress, go to **Plugins**, then **Add New**, then **Upload Plugin**.
 4. Choose the `.zip` file you just downloaded and press **Install Now**, then **Activate**.
 
@@ -43,15 +44,17 @@ You will now have a **Surplus GY** item in the WordPress menu on the left.
 
 ## 3. Connect the two
 
-1. Back on Surplus GY, in **Connected Stores**, press **Add a store** and choose WooCommerce.
+1. Back on Surplus GY, on the **Connected stores** page, under **Connect a store**, press **Create connection**.
 2. You are shown a **Key ID** and a **Secret**. The secret is shown **once**. Copy both somewhere
    safe before you leave that page.
 3. In WordPress, go to **Surplus GY**, then **Connect**. Paste the Key ID and the Secret and press
    **Save connection**.
+4. On the same page press **Test connection**. Do not skip this: it is also what lets Surplus GY tell
+   your shop when something sells.
 
 You should see **Connected to Surplus GY**.
 
-If instead you see a message saying we could not register your site for updates, your shop is working
+If the message goes on to say it could not register this site for updates, your shop is working
 but Surplus GY cannot call it back. Products will still upload. What will not work is the message
 that says "this just sold on Surplus, take one off your shelf", so read section 8 before you carry
 on.
@@ -63,8 +66,9 @@ on.
 Surplus GY has its own categories, and yours will not match ours word for word. This is a one-off
 job.
 
-Go to **Surplus GY**, then **Import**. The first step is **Map your categories**. Each of your
-WooCommerce categories gets a dropdown of Surplus GY categories. Pick the closest one and press save.
+Go to **Surplus GY**, then **Send to Surplus**. The first step is **Map your categories**. Each of your
+WooCommerce categories gets a dropdown of Surplus GY categories. Pick the closest one and press
+**Save mappings**.
 
 You only do this once. Anything you add later in a category you have already mapped is placed
 automatically.
@@ -73,10 +77,11 @@ automatically.
 
 ## 5. Send your products up
 
-On the same **Import** screen, press **Import products to Surplus GY**.
+On the same screen, under **Import your products**, press **Start import**.
 
 The plugin works through your catalogue in pages and shows you how far it has got. A large shop takes
-a few minutes. You can close the tab; it carries on.
+a few minutes. Keep the tab open until it says it is done, because closing it stops the import. If that
+happens, press **Start import** again: products already sent are updated, not added twice.
 
 **Products with choices work too.** If you sell a shirt in Small, Medium and Large, each size goes up
 as its own option with its own price and its own stock number. You do not have to flatten it into one
@@ -159,7 +164,7 @@ number than trusted it.
 
 ## 10. When something looks wrong
 
-Go to **Surplus GY**, then **Logs**. Every attempt is there with a plain sentence saying what
+Go to **Surplus GY**, then **Sync log**. Every attempt is there with a plain sentence saying what
 happened and a reference number.
 
 The usual four:
@@ -178,7 +183,7 @@ find the same event on our side in one search.
 
 ## 11. Stopping
 
-Press **Disconnect** in the plugin, or revoke the key on **Connected Stores**. Both stop the sync
+On the **Connected stores** page on Surplus GY, press **Revoke** beside your shop. The sync stops
 immediately.
 
 Nothing is deleted. Your products stay on Surplus GY and your shop stays exactly as it is. They
