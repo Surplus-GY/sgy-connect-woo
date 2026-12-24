@@ -3,7 +3,7 @@ Contributors: surplusgy
 Requires at least: 6.0
 Tested up to: 6.6
 Requires PHP: 7.4
-Stable tag: 0.6.3
+Stable tag: 0.6.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -28,10 +28,10 @@ currency conversion all come from Surplus GY, so the plugin stays correct as the
 == Installation ==
 
 1. Install and activate the plugin (WooCommerce must be active).
-2. In your Surplus GY vendor dashboard, open Connected Stores and create a WooCommerce connection.
+2. In your Surplus GY vendor dashboard, open Connected systems, press Set up beside WooCommerce, then Create connection.
 3. Copy the Key ID and Secret it shows (the secret is shown only once).
-4. In WordPress: Surplus GY -> Connect. Paste the Key ID and Secret, save, then click Test connection.
-5. Go to Surplus GY -> Import products, map your categories, and start the import.
+4. In WordPress: Surplus GY -> Connect. Paste the Key ID and Secret, press Save connection, then press Test connection. The test also lets Surplus GY tell your shop when something sells.
+5. Go to Surplus GY -> Send to Surplus, map your categories, and start the import.
 6. Fill any outstanding fields on each product's "Surplus GY" tab.
 
 The Key ID prefix chooses the environment automatically: sgy_test_ connects to staging, sgy_live_ to
@@ -44,6 +44,9 @@ versions in the usual Plugins screen. To follow the staging (pre-release) channe
 `SGY_CONNECT_BETA` as true in wp-config.php.
 
 == Changelog ==
+
+= 0.6.4 =
+* The instructions on the Connect screen and the product tab now name the menu they mean: Send to Surplus.
 
 = 0.6.3 =
 * Security update. Updates from Surplus GY are accepted once each; a repeated copy of the same message is refused.

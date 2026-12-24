@@ -46,6 +46,6 @@ if (! defined('ABSPATH')) {
     <p><button type="button" class="button" id="sgy-health-btn"><?php esc_html_e('Test connection', 'sgy-connect'); ?></button> <span id="sgy-health-result"></span></p>
 
     <p class="description">
-        <?php esc_html_e('Once connected, go to Surplus GY → Import products to bring your catalogue over, then fill the outstanding Surplus fields on each product’s “Surplus GY” tab.', 'sgy-connect'); ?>
+        <?php esc_html_e('Once connected, go to Surplus GY → Send to Surplus to bring your catalogue over, then fill the outstanding Surplus fields on each product’s “Surplus GY” tab.', 'sgy-connect'); ?>
     </p>
 </div>
