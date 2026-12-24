@@ -47,7 +47,7 @@ You will now have a **Surplus GY** item in the WordPress menu on the left.
 2. You are shown a **Key ID** and a **Secret**. The secret is shown **once**. Copy both somewhere
    safe before you leave that page.
 3. In WordPress, go to **Surplus GY**, then **Connect**. Paste the Key ID and the Secret and press
-   **Connect**.
+   **Save connection**.
 
 You should see **Connected to Surplus GY**.
 
