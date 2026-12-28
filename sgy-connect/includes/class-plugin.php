@@ -76,6 +76,9 @@ class SGY_Connect_Plugin
         SGY_Connect_Claim::prune('sgy_connect_sending_', time() - HOUR_IN_SECONDS);
         SGY_Connect_Stock::prune();
         if (SGY_Connect_Connection::ready()) {
+            if (! SGY_Connect_Connection::is_direct()) {
+                SGY_Connect_Connection::register_callback(new SGY_Connect_Client()); // it may be reachable by now
+            }
             SGY_Connect_Sync::start_check('night');
         }
     }
