@@ -85,7 +85,7 @@ class SGY_Connect_Link
     /** Surplus-GY has no link for this product under any key this shop had. Only the number stays, so that the listing is found again and not made twice. */
     public static function lose($productId)
     {
-        $was = (int) self::get($productId, 'product_id');
+        $was = (int) self::get($productId, 'product_id') ?: self::was($productId); // two answers can say so
         self::forget($productId);
         self::set($productId, 'was', $was);
         self::set($productId, 'linked_id', (int) $productId);
