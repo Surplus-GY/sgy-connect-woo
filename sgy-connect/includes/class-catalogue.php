@@ -130,16 +130,13 @@ class SGY_Connect_Catalogue
 
             return $say('updated', $id, (string) SGY_Connect_Link::get($id, 'error'));
         }
-        $lost = self::find($surplusId, '_sgy_was');
-        if ($lost && get_post_status($lost) !== 'trash') {
-            SGY_Connect_Sender::find_again($lost);
-
-            return $say(SGY_Connect_Link::surplus_id($lost) ? 'updated' : 'error', $lost, (string) SGY_Connect_Link::get($lost, 'error'));
-        }
         $withOptions = self::has_options($row);
 
-        // The shop sells this already under the same stock code: the two are tied together and neither is rewritten.
-        $same = ! empty($row['sku']) ? (int) wc_get_product_id_by_sku((string) $row['sku']) : 0;
+        // The shop sells this already, known by the listing's number or its stock code: the two are tied together and neither is rewritten.
+        $same = self::find($surplusId, '_sgy_was');
+        if (! $same || get_post_status($same) === 'trash') {
+            $same = ! empty($row['sku']) ? (int) wc_get_product_id_by_sku((string) $row['sku']) : 0;
+        }
         if ($same) {
             $product = wc_get_product($same);
             if (! $product || $product->is_type('variation') || SGY_Connect_Link::surplus_id($same) || $product->is_type('variable') !== $withOptions) {

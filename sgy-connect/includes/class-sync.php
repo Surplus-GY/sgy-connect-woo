@@ -50,7 +50,7 @@ class SGY_Connect_Sync
         add_action('before_delete_post', [__CLASS__, 'deleted'], 20, 1);
 
         add_action(self::HOOK, [__CLASS__, 'push'], 10, 1);
-        add_action(self::DELETE_HOOK, [__CLASS__, 'push_delete'], 10, 2);
+        add_action(self::DELETE_HOOK, [__CLASS__, 'push_delete'], 10, 3);
         add_action(self::CHECK_HOOK, [__CLASS__, 'check'], 10, 2);
     }
 
@@ -89,7 +89,7 @@ class SGY_Connect_Sync
         } elseif ($type === 'product' && SGY_Connect_Link::surplus_id($postId)) {
             as_unschedule_all_actions(self::HOOK, [(int) $postId], self::GROUP);
             if (! SGY_Connect_Link::from_surplus($postId)) {
-                as_schedule_single_action(time(), self::DELETE_HOOK, [(int) $postId, 0], self::GROUP);
+                as_schedule_single_action(time(), self::DELETE_HOOK, [(int) $postId, 0, SGY_Connect_Link::surplus_id($postId)], self::GROUP);
             }
         }
     }
@@ -231,7 +231,7 @@ class SGY_Connect_Sync
             $parts = ['status' => 0];
             $names = $which === 'all' ? ['status'] : SGY_Connect_Payload::changed($productId, $parts);
 
-            return $names ? ['row' => ['external_id' => (string) $productId, 'status' => 0], 'parts' => $parts, 'names' => $names] : null;
+            return $names ? ['row' => ['external_id' => (string) $productId, 'listing' => SGY_Connect_Link::surplus_id($productId), 'status' => 0], 'parts' => $parts, 'names' => $names] : null;
         }
 
         $parts = SGY_Connect_Payload::parts($product);
@@ -246,6 +246,7 @@ class SGY_Connect_Sync
             $names = array_values(array_diff($names, ['status'])); // taken off sale on Surplus-GY, it stays off sale
         }
         $row = SGY_Connect_Payload::row($product, $parts, $names, $which === 'night' && ! $fromSurplus && get_woocommerce_currency() !== 'GYD');
+        $row['listing'] = SGY_Connect_Link::surplus_id($productId); // under a new key it is found by this number
         if (SGY_Connect_Link::get($productId, 'price_paused') === 'resume') {
             $row['resume_price_sync'] = true;
         }
@@ -333,27 +334,27 @@ class SGY_Connect_Sync
         }
     }
 
-    public static function push_delete($productId, $attempt = 0)
+    public static function push_delete($productId, $attempt = 0, $surplusId = 0)
     {
         if (! SGY_Connect_Connection::ready()) {
             return;
         }
         if (! SGY_Connect_Connection::introduced()) {
-            self::delete_again($productId, $attempt);
+            self::delete_again($productId, $attempt, $surplusId);
 
             return;
         }
-        $res = ( new SGY_Connect_Client() )->delete('/products/' . (int) $productId);
+        $res = ( new SGY_Connect_Client() )->delete('/products/' . (int) $productId, ['listing' => (int) $surplusId]);
         SGY_Connect_Logger::log('outbound', 'delete', $res['ok'] ? 'ok' : 'error', 'Product ' . (int) $productId . ($res['ok'] ? ' was deleted here, so its listing is off sale' : ' was deleted here, but its listing is still up: ' . SGY_Connect_Connection::explain($res)));
         if (! $res['ok'] && ($res['status'] === 0 || $res['status'] === 429 || $res['status'] >= 500)) {
-            self::delete_again($productId, $attempt);
+            self::delete_again($productId, $attempt, $surplusId);
         }
     }
 
-    private static function delete_again($productId, $attempt)
+    private static function delete_again($productId, $attempt, $surplusId)
     {
         if ($attempt < 9) {
-            as_schedule_single_action(time() + 600 * 2 ** (int) $attempt, self::DELETE_HOOK, [(int) $productId, (int) $attempt + 1], self::GROUP);
+            as_schedule_single_action(time() + 600 * 2 ** (int) $attempt, self::DELETE_HOOK, [(int) $productId, (int) $attempt + 1, (int) $surplusId], self::GROUP);
         }
     }
 

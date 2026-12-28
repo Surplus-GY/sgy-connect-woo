@@ -119,9 +119,9 @@ class SGY_Connect_Client
         return $this->request('PUT', $path, [], $body, $idempotencyKey);
     }
 
-    public function delete($path, $idempotencyKey = null)
+    public function delete($path, array $body = [])
     {
-        return $this->request('DELETE', $path, [], [], $idempotencyKey);
+        return $this->request('DELETE', $path, [], $body, null);
     }
 
     /**

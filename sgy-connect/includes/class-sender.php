@@ -262,20 +262,6 @@ class SGY_Connect_Sender
         }
     }
 
-    /** A product whose listing is there, under a link that Surplus-GY has lost. */
-    public static function find_again($productId)
-    {
-        $product = SGY_Connect_Sync::fresh($productId);
-        $parts = SGY_Connect_Payload::parts($product);
-        $built = ['row' => SGY_Connect_Payload::first_row($product, $parts), 'parts' => $parts, 'names' => array_keys($parts), 'notes' => []];
-        $res = self::post([$productId => $built]);
-        if ($res['ok']) {
-            self::settle($productId, $built, $res['data']['results'][0]);
-        } else {
-            SGY_Connect_Link::set($productId, 'error', SGY_Connect_Connection::explain($res));
-        }
-    }
-
     private static function post(array $group)
     {
         $client = new SGY_Connect_Client();
@@ -289,16 +275,12 @@ class SGY_Connect_Sender
     {
         $result = isset($answer['result']) ? $answer['result'] : 'error';
         if ($result === 'unknown') {
-            // Another connection had its link. It goes as a new product, which finds its listing again by its number.
+            // It goes as a new product, which finds its listing again by its number.
             SGY_Connect_Link::lose($productId);
             $built = self::build($productId);
             $res = is_array($built) ? self::post([$productId => $built]) : null;
             $answer = $res && $res['ok'] ? $res['data']['results'][0] : ['errors' => $res ? SGY_Connect_Connection::explain($res) : $built];
             $result = isset($answer['result']) ? $answer['result'] : 'error';
-        }
-        if ($result === 'created') { // whatever an earlier listing was
-            SGY_Connect_Link::set($productId, 'source', 'store');
-            delete_post_meta($productId, '_sgy_matched');
         }
         if ($result === 'error') {
             $message = implode(' ', (array) (isset($answer['errors']) ? $answer['errors'] : []));
@@ -309,21 +291,9 @@ class SGY_Connect_Sender
         }
         if ($result === 'matched') {
             // The listing was made on Surplus-GY and stays as its seller wrote it. What changes here from now on goes over.
-            $again = SGY_Connect_Link::was($productId) && ! empty($answer['moved']);
-            if (empty($answer['moved'])) {
-                SGY_Connect_Link::set($productId, 'source', 'store'); // a new link: Surplus-GY takes the product for the shop's own
-            }
-            $fromSurplus = SGY_Connect_Link::from_surplus($productId);
-            $own = $again && ! $fromSurplus && (int) SGY_Connect_Link::get($productId, 'matched') !== 1;
             SGY_Connect_Link::settle($productId, $answer);
-            if (! $own && ! $fromSurplus) {
-                SGY_Connect_Link::set($productId, 'matched', 1);
-            }
-            // One this shop had listed itself goes on as before: all but whether it is on sale is compared again.
-            SGY_Connect_Payload::remember($productId, $built['parts'], $own ? ['status'] : $built['names']);
-            if ($again) {
-                SGY_Connect_Sync::queue($productId);
-            }
+            SGY_Connect_Link::set($productId, 'matched', 1);
+            SGY_Connect_Payload::remember($productId, $built['parts'], $built['names']);
             SGY_Connect_Sync::send_a_newer_count($productId, $built);
         } else {
             SGY_Connect_Sync::settle($productId, $built, $answer);
