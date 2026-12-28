@@ -18,6 +18,9 @@ class SGY_Connect_Sync
     const CHECK_HOOK = 'sgy_connect_check';
     const GROUP = 'sgy-connect';
 
+    /** Held while one product is being sent and followed. */
+    const LOCK = 'sgy_connect_sending_';
+
     /** Seconds before a failed job is tried again. After the last one the night check sends the product. */
     const RETRY = [60, 300, 1800, 7200, 21600];
 
@@ -130,7 +133,7 @@ class SGY_Connect_Sync
     public static function push($productId)
     {
         $productId = (int) $productId;
-        if (! SGY_Connect_Connection::ready() || get_post_type($productId) !== 'product') {
+        if (! SGY_Connect_Connection::ready() || get_post_type($productId) !== 'product' || SGY_Connect_Link::get($productId, 'making') !== '') {
             return;
         }
         if (! SGY_Connect_Connection::introduced()) {
@@ -144,7 +147,7 @@ class SGY_Connect_Sync
             return;
         }
         // Two workers may not send the same product at once: the older count could arrive last.
-        $lock = 'sgy_connect_sending_' . $productId;
+        $lock = self::LOCK . $productId;
         $since = SGY_Connect_Claim::value($lock);
         if ($since !== null && time() - $since > 180) {
             SGY_Connect_Claim::release($lock);
@@ -195,15 +198,24 @@ class SGY_Connect_Sync
             return null;
         }
         $fromSurplus = SGY_Connect_Link::from_surplus($productId);
-        if (SGY_Connect_Payload::left_out($product) !== '') {
-            // Off sale here is off sale there. A product that began on Surplus-GY is taken off sale there, by its seller.
+        if ($fromSurplus) {
+            // Its seller takes it off sale on Surplus-GY. Hidden or without a price here, it still counts and still follows.
+            if (! $product->is_type(['simple', 'variable']) || $product->get_status() === 'trash') {
+                return null;
+            }
+        } elseif (SGY_Connect_Payload::left_out($product) !== '') {
+            // Off sale here is off sale there.
             $parts = ['status' => 0];
             $names = $which === 'all' ? ['status'] : SGY_Connect_Payload::changed($productId, $parts);
 
-            return $fromSurplus || ! $names ? null : ['row' => ['external_id' => (string) $productId, 'status' => 0], 'parts' => $parts, 'names' => $names];
+            return $names ? ['row' => ['external_id' => (string) $productId, 'status' => 0], 'parts' => $parts, 'names' => $names] : null;
         }
 
         $parts = SGY_Connect_Payload::parts($product);
+        if ($fromSurplus && ! array_filter((array) SGY_Connect_Link::get($productId, 'sent'))) {
+            // Brought in before the plugin kept what each side has taken: Surplus-GY's version stands.
+            SGY_Connect_Payload::remember($productId, $parts, array_keys($parts));
+        }
         // A listing that was written on Surplus-GY keeps its seller's words: only what changes here goes over.
         $keep = $fromSurplus || (int) SGY_Connect_Link::get($productId, 'matched') === 1;
         $names = $which === 'all' && ! $keep ? array_keys($parts) : SGY_Connect_Payload::changed($productId, $parts);
@@ -213,6 +225,9 @@ class SGY_Connect_Sync
         $row = SGY_Connect_Payload::row($product, $parts, $names, $which === 'night' && ! $fromSurplus && get_woocommerce_currency() !== 'GYD');
         if (SGY_Connect_Link::get($productId, 'price_paused') === 'resume') {
             $row['resume_price_sync'] = true;
+        }
+        if ($fromSurplus) {
+            $row['from_surplus'] = true;
         }
 
         return ['row' => $row, 'parts' => $parts, 'names' => $names];
@@ -304,9 +319,21 @@ class SGY_Connect_Sync
         if (! SGY_Connect_Connection::ready()) {
             return;
         }
+        if (! SGY_Connect_Connection::introduced()) {
+            self::delete_again($productId, $attempt);
+
+            return;
+        }
         $res = ( new SGY_Connect_Client() )->delete('/products/' . (int) $productId);
         SGY_Connect_Logger::log('outbound', 'delete', $res['ok'] ? 'ok' : 'error', 'Product ' . (int) $productId . ($res['ok'] ? ' was deleted here, so its listing is off sale' : ' was deleted here, but its listing is still up: ' . SGY_Connect_Connection::explain($res)));
-        if (! $res['ok'] && $attempt < 9 && ($res['status'] === 0 || $res['status'] === 429 || $res['status'] >= 500)) {
+        if (! $res['ok'] && ($res['status'] === 0 || $res['status'] === 429 || $res['status'] >= 500)) {
+            self::delete_again($productId, $attempt);
+        }
+    }
+
+    private static function delete_again($productId, $attempt)
+    {
+        if ($attempt < 9) {
             as_schedule_single_action(time() + 600 * 2 ** (int) $attempt, self::DELETE_HOOK, [(int) $productId, (int) $attempt + 1], self::GROUP);
         }
     }
@@ -335,7 +362,7 @@ class SGY_Connect_Sync
         $built = [];
         foreach ($ids as $id) {
             try {
-                $one = SGY_Connect_Catalogue::finish_link($id) ? self::build($id, $which) : null;
+                $one = SGY_Connect_Link::get($id, 'making') === '' && SGY_Connect_Catalogue::finish_link($id) ? self::build($id, $which) : null;
             } catch (Throwable $e) { // another plugin's product, or a broken one: it may not hold up the rest
                 $one = null;
                 self::unreadable($id, $e);

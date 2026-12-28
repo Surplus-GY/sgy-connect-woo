@@ -230,7 +230,10 @@ class SGY_Connect_Sender
             return $reason;
         }
         if (SGY_Connect_Link::surplus_id($productId)) {
-            return SGY_Connect_Sync::build($productId, 'all') + ['notes' => SGY_Connect_Payload::notes($product)];
+            $built = SGY_Connect_Sync::build($productId, 'all') + ['notes' => SGY_Connect_Payload::notes($product)];
+            $built['row']['known'] = true; // Surplus-GY answers "unknown" to one it has no link for, instead of listing it twice
+
+            return $built;
         }
         $parts = SGY_Connect_Payload::parts($product);
 
@@ -271,6 +274,14 @@ class SGY_Connect_Sender
     private static function settle($productId, array $built, array $answer)
     {
         $result = isset($answer['result']) ? $answer['result'] : 'error';
+        if ($result === 'unknown') {
+            // Another connection had its link. It goes as a new product, which finds its listing again by its stock code.
+            SGY_Connect_Link::forget($productId);
+            $built = self::build($productId);
+            $res = is_array($built) ? self::post([$productId => $built]) : null;
+            $answer = $res && $res['ok'] ? $res['data']['results'][0] : ['errors' => $res ? SGY_Connect_Connection::explain($res) : $built];
+            $result = isset($answer['result']) ? $answer['result'] : 'error';
+        }
         if ($result === 'error') {
             $message = implode(' ', (array) (isset($answer['errors']) ? $answer['errors'] : []));
             SGY_Connect_Link::set($productId, 'error', $message);

@@ -73,7 +73,7 @@ class SGY_Connect_Plugin
         global $wpdb;
         $wpdb->query($wpdb->prepare('DELETE FROM ' . self::log_table() . ' WHERE created_at < %s LIMIT 50000', gmdate('Y-m-d H:i:s', time() - self::LOG_DAYS * DAY_IN_SECONDS)));
         SGY_Connect_Claim::prune(SGY_Connect_Webhook::SEEN_PREFIX, time() - 2 * SGY_Connect_Webhook::WINDOW);
-        SGY_Connect_Claim::prune('sgy_connect_sending_', time() - HOUR_IN_SECONDS);
+        SGY_Connect_Claim::prune(SGY_Connect_Sync::LOCK, time() - HOUR_IN_SECONDS);
         SGY_Connect_Stock::prune();
         if (SGY_Connect_Connection::ready()) {
             if (! SGY_Connect_Connection::is_direct()) {

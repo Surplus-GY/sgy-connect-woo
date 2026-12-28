@@ -105,6 +105,10 @@ class SGY_Connect_Stock
             $target = $product && ! empty($change['options']) && SGY_Connect_Variations::is_variable($product)
                 ? SGY_Connect_Variations::find($product, (array) $change['options'])
                 : $product;
+            $adding = $product && ! $target ? SGY_Connect_Claim::value(SGY_Connect_Sync::LOCK . $productId) : null;
+            if ($adding !== null && time() - $adding < 180) {
+                throw new RuntimeException('its option may be on its way into this shop');
+            }
             $moved = $target && $target->managing_stock();
             if ($moved) {
                 self::move($target, $quantity);

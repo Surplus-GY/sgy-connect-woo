@@ -92,7 +92,7 @@ class SGY_Connect_Payload
                 $parts['options'][$key] = ['options' => $row['options'], 'sku' => (string) $row['variation']->get_sku('edit'), 'image' => SGY_Connect_Variations::image_of($row['variation'])];
             }
         } else {
-            $parts['price'] = self::prices($product);
+            $parts += array_filter(['price' => self::prices($product)]);
         }
         foreach (self::answers($product, ! $fromSurplus) + self::measures($product) as $key => $value) {
             $parts['surplus.' . $key] = $value;

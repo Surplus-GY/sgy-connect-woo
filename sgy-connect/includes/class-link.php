@@ -16,7 +16,7 @@ class SGY_Connect_Link
     const ANSWERS = ['category_id', 'country_of_manufacture', 'is_vat_inclusive', 'vat_percentage', 'is_pharma', 'product_condition', 'list'];
 
     /** What belongs to the listing. A copy of the product must not have it, or two products would move one listing. */
-    const LISTING = ['product_id', 'linked_id', 'source', 'state', 'approval', 'listed', 'url', 'missing', 'warnings', 'price_paused', 'sent', 'received', 'attempts', 'image_map', 'matched', 'to_link', 'error', 'synced_at'];
+    const LISTING = ['product_id', 'linked_id', 'source', 'state', 'approval', 'listed', 'url', 'missing', 'warnings', 'price_paused', 'sent', 'received', 'attempts', 'image_map', 'matched', 'to_link', 'making', 'error', 'synced_at'];
 
     /** The Surplus-GY listing of a product, or 0. */
     public static function surplus_id($productId)

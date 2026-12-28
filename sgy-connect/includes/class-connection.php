@@ -79,6 +79,9 @@ class SGY_Connect_Connection
         SGY_Connect_Schema::flush();
         SGY_Connect_Plugin::schedule(true);
         $direct = self::register_callback(new SGY_Connect_Client());
+        if (self::is_copy()) {
+            return ['ok' => false, 'message' => self::explain(['status' => 0, 'error' => 'website_is_a_copy'])];
+        }
 
         return [
             'ok'          => true,
@@ -90,15 +93,26 @@ class SGY_Connect_Connection
         ];
     }
 
-    /** Tell Surplus-GY where to send its messages. @return bool whether a test message arrived */
-    public static function register_callback(SGY_Connect_Client $client)
+    /**
+     * Tell Surplus-GY where to send its messages.
+     *
+     * @param  bool $moved  the seller says that the shop has this address now
+     * @return bool whether a test message arrived
+     */
+    public static function register_callback(SGY_Connect_Client $client, $moved = false)
     {
         $secret = (string) get_option('sgy_connect_webhook_secret', '');
         if ($secret === '') {
             $secret = wp_generate_password(48, false, false);
             update_option('sgy_connect_webhook_secret', $secret, false);
         }
-        $res = $client->post('/webhooks/register', ['webhook_url' => SGY_Connect_Webhook::callback_url(), 'webhook_secret' => $secret]);
+        $res = $client->post('/webhooks/register', ['webhook_url' => SGY_Connect_Webhook::callback_url(), 'webhook_secret' => $secret, 'moved' => $moved]);
+        if ($res['error'] === 'other_website' && ! empty($res['data']['site'])) {
+            // The key serves another website, so this may be a copy of it. The seller is asked at the top of the page.
+            update_option('sgy_connect_site', base64_encode((string) $res['data']['site']), false);
+
+            return self::is_copy() || $moved ? false : self::register_callback($client, true); // the same one, written another way
+        }
         $direct = $res['ok'] && ! empty($res['data']['reachable']);
         $reason = $direct ? '' : (string) (isset($res['data']['reason']) && $res['data']['reason'] ? $res['data']['reason'] : $res['error']);
         // Surplus-GY recognises the shop by its address even when it cannot reach that address, and says so.
@@ -170,7 +184,7 @@ class SGY_Connect_Connection
         self::keep_site();
         delete_option('sgy_connect_callback');
 
-        return self::register_callback(new SGY_Connect_Client());
+        return self::register_callback(new SGY_Connect_Client(), true);
     }
 
     /** Keep or clear the problem that stops everything, so the seller sees it on every screen until it is solved. */

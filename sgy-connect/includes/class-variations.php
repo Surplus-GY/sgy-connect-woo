@@ -117,6 +117,9 @@ class SGY_Connect_Variations
             $leftOut[] = sprintf(__('Surplus-GY lists up to %1$d combinations for one product, so %2$d were left out.', 'sgy-connect'), self::MAX_ROWS, $over);
         }
 
+        // An option that began on Surplus-GY has its price there, so having none here does not take it off sale.
+        $complete = $complete && ! ($noPrice && SGY_Connect_Link::from_surplus($product->get_id()));
+
         return ['rows' => $rows, 'left_out' => $leftOut, 'complete' => $complete];
     }
 
