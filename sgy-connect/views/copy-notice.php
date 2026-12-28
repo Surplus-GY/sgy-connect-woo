@@ -8,7 +8,7 @@ $ask = wp_create_nonce('sgy_connect');
     <?php echo esc_html(sprintf(
         /* translators: 1: the connected address 2: this address */
         __('Surplus-GY is connected to %1$s, and this is %2$s. Nothing is sent or received from here until you say which it is.', 'sgy-connect'),
-        get_option('sgy_connect_site'), SGY_Connect_Connection::site()
+        SGY_Connect_Connection::connected_site(), SGY_Connect_Connection::site()
     )); ?></p>
     <p><button type="button" class="button" data-act="copy"><?php esc_html_e('It is a copy: disconnect it', 'sgy-connect'); ?></button>
     <button type="button" class="button" data-act="moved"><?php esc_html_e('My shop moved here', 'sgy-connect'); ?></button></p>

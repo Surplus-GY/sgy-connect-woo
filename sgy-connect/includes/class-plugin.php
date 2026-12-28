@@ -119,6 +119,10 @@ class SGY_Connect_Plugin
             PRIMARY KEY  (uid),
             KEY product_id (product_id, applied_at)
         ) {$charset};");
+        // Connected by a version that did not keep the address.
+        if ((string) get_option('sgy_connect_key_id', '') !== '' && (string) get_option('sgy_connect_site', '') === '') {
+            SGY_Connect_Connection::keep_site();
+        }
         update_option('sgy_connect_db', self::DB_VERSION, true);
     }
 

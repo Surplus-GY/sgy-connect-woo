@@ -99,6 +99,7 @@ class SGY_Connect_Bulk
             return $job['tries'] < self::TRIES && ! in_array($res['status'], [401, 403], true) ? $job : ['status' => 'stopped', 'message' => SGY_Connect_Connection::explain($res)] + $job;
         }
 
+        $before = $job;
         $links = [];
         foreach ((array) $res['data']['products'] as $row) {
             $out = $catalogue->bring_in((array) $row);
@@ -112,7 +113,12 @@ class SGY_Connect_Bulk
                 $links[] = $out['link'];
             }
         }
-        $catalogue->link($links);
+        if (! $catalogue->link($links)) {
+            // What was made stays, and the same page is gone through again: a product made already only has its link sent.
+            $before['tries']++;
+
+            return $before['tries'] < self::TRIES ? $before : ['status' => 'stopped', 'message' => __('Surplus-GY could not be told about the products just made. Start again to finish.', 'sgy-connect')] + $before;
+        }
         $job['total'] = (int) $res['data']['total'];
         $job['tries'] = 0;
         if ($job['page'] >= (int) $res['data']['last_page']) {

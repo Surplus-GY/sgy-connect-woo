@@ -60,6 +60,9 @@ class SGY_Connect_CLI
     /** Send every product to Surplus-GY and wait for the end. */
     public function send()
     {
+        if (! SGY_Connect_Connection::ready()) {
+            WP_CLI::error('This shop is not connected.');
+        }
         SGY_Connect_Sender::stop();
         SGY_Connect_Sender::start();
         do {
@@ -68,7 +71,7 @@ class SGY_Connect_CLI
             WP_CLI::log($job['done'] . ' of ' . $job['total']);
         } while ($job['status'] === 'running');
         foreach ((array) get_option(SGY_Connect_Sender::REPORT, []) as $line) {
-            WP_CLI::log(get_the_title($line['id']) . ' (' . $line['kind'] . '): ' . $line['message']);
+            WP_CLI::log(SGY_Connect_Link::title($line['id']) . ' (' . $line['kind'] . '): ' . $line['message']);
         }
         $said = sprintf('%d new, %d up to date, %d matched, %d left out, %d failed', $job['created'], $job['updated_rows'], $job['matched'], $job['left_out'], $job['failed']);
         $job['status'] === 'done' ? WP_CLI::success($said) : WP_CLI::error($job['message'] . ' ' . $said);

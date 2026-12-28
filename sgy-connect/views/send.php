@@ -64,7 +64,7 @@ asort($options);
         <?php foreach ($report as $line) : ?>
             <tr><td><?php
                 $link = get_edit_post_link($line['id']);
-                echo $link ? '<a href="' . esc_url($link) . '">' . esc_html(get_the_title($line['id'])) . '</a>' : esc_html('#' . $line['id']);
+                echo $link ? '<a href="' . esc_url($link) . '">' . esc_html(SGY_Connect_Link::title($line['id'])) . '</a>' : esc_html('#' . $line['id']);
             ?></td><td><?php if ($line['kind'] === 'failed') : ?><span class="sgy-tag sgy-bad"><?php esc_html_e('Failed', 'sgy-connect'); ?></span> <?php endif; echo esc_html($line['message']); ?></td></tr>
         <?php endforeach; ?>
         </tbody>

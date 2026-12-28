@@ -106,10 +106,13 @@ class SGY_Connect_Stock
                 ? SGY_Connect_Variations::find($product, (array) $change['options'])
                 : $product;
             $moved = $target && $target->managing_stock();
-            if ($moved && wc_update_product_stock($target, abs($quantity), $quantity > 0 ? 'increase' : 'decrease') === false) {
-                throw new RuntimeException('the count could not be written');
+            if ($moved) {
+                self::move($target, $quantity);
             }
             $wpdb->query('COMMIT');
+            if ($moved) {
+                clean_post_cache($target->get_stock_managed_by_id()); // another page may have read the count before the commit
+            }
         } catch (Throwable $e) {
             $wpdb->query('ROLLBACK');
             clean_post_cache($productId);
@@ -125,10 +128,72 @@ class SGY_Connect_Stock
         return true;
     }
 
+    /** Add to a count, and make sure that it moved: another plugin may answer for WooCommerce here without doing it. */
+    private static function move($target, $quantity)
+    {
+        global $wpdb;
+        $read = $wpdb->prepare("SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_stock' LIMIT 1", $target->get_stock_managed_by_id());
+        $before = $wpdb->get_var($read . ' FOR UPDATE');
+        $done = wc_update_product_stock($target, abs($quantity), $quantity > 0 ? 'increase' : 'decrease');
+        if ($done === false || (float) $wpdb->get_var($read) === (float) $before) {
+            throw new RuntimeException('the count could not be written');
+        }
+    }
+
+    /**
+     * Surplus-GY's stock moved between the moment a product was copied into this shop and the moment the two were linked.
+     *
+     * @param  array $copied, $now  ['total' => 5, 'options' => [['options' => ['Size' => 'S'], 'stock' => 2]]]
+     */
+    public static function catch_up($productId, array $copied, array $now)
+    {
+        $product = SGY_Connect_Sync::fresh($productId);
+        if (! $product) {
+            return;
+        }
+        $pairs = [];
+        if (SGY_Connect_Variations::is_variable($product)) {
+            $was = [];
+            foreach ($copied['options'] as $one) {
+                $was[SGY_Connect_Variations::key((array) $one['options'])] = (int) $one['stock'];
+            }
+            foreach ((array) $now['options'] as $one) {
+                $key = SGY_Connect_Variations::key((array) $one['options']);
+                if (isset($was[$key])) {
+                    $pairs[] = [SGY_Connect_Variations::find($product, (array) $one['options']), $was[$key], (int) $one['stock']];
+                }
+            }
+        } else {
+            $pairs[] = [$product, (int) $copied['total'], (int) $now['total']];
+        }
+        SGY_Connect_Sync::without_push(function () use ($pairs) {
+            foreach ($pairs as list($target, $before, $after)) {
+                if (! $target || $before === $after) {
+                    continue;
+                }
+                if (max($before, $after) >= SGY_Connect_Payload::UNLIMITED_FROM) {
+                    SGY_Connect_Catalogue::set_count($target, $after);
+                    $target->save();
+                } elseif ($target->managing_stock()) {
+                    wc_update_product_stock($target, abs($after - $before), $after > $before ? 'increase' : 'decrease');
+                }
+            }
+        });
+    }
+
+    /** These changes are in a count that was just copied, so they are not to be made again. */
+    public static function in_count_already($productId, array $uids)
+    {
+        global $wpdb;
+        foreach ($uids as $uid) {
+            $wpdb->query($wpdb->prepare('INSERT IGNORE INTO ' . self::table() . ' (uid, product_id, quantity, applied_at) VALUES (%s, %d, 0, %s)', substr((string) $uid, 0, 26), $productId, gmdate('Y-m-d H:i:s')));
+        }
+    }
+
     /** Ask Surplus-GY for changes that have not reached this shop. */
     public static function collect()
     {
-        if (! SGY_Connect_Connection::ready()) {
+        if (! SGY_Connect_Connection::ready() || ! SGY_Connect_Connection::introduced()) {
             return 0;
         }
         $client = new SGY_Connect_Client();

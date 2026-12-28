@@ -20,6 +20,7 @@ class SGY_Connect_Sender
 
     const GROUP_SIZE = 4;
     const GROUP_BYTES = 300000;
+    const GROUP_OPTIONS = 400;
     const REPORT_ROWS = 1000;
 
     public static function register()
@@ -98,7 +99,17 @@ class SGY_Connect_Sender
         try {
             wp_cache_delete(self::JOB, 'options');
             $job = self::job();
-            if ($job['status'] !== 'running' || ! SGY_Connect_Connection::ready()) {
+            if ($job['status'] !== 'running') {
+                return;
+            }
+            if (! SGY_Connect_Connection::ready()) {
+                self::stop(__('This shop is not connected.', 'sgy-connect'));
+
+                return;
+            }
+            if (! SGY_Connect_Connection::introduced()) {
+                self::stop(__('Surplus-GY could not be told where this shop is, which has to come first. Press Continue in a few minutes.', 'sgy-connect'));
+
                 return;
             }
             $job = self::advance($job);
@@ -108,6 +119,7 @@ class SGY_Connect_Sender
                 $job['status'] = 'stopped';
             }
             update_option(self::JOB, ['updated' => time()] + $job, false);
+            as_unschedule_all_actions(self::HOOK, null, SGY_Connect_Sync::GROUP);
             if ($job['status'] === 'running') {
                 as_schedule_single_action(time() + ($job['tries'] ? 20 * $job['tries'] : 0), self::HOOK, [], SGY_Connect_Sync::GROUP);
             }
@@ -128,7 +140,12 @@ class SGY_Connect_Sender
             if ($job['new_only'] && SGY_Connect_Link::surplus_id($id)) {
                 continue;
             }
-            $one = self::build($id);
+            try {
+                $one = self::build($id);
+            } catch (Throwable $e) {
+                SGY_Connect_Sync::unreadable($id, $e);
+                $one = __('This product could not be read.', 'sgy-connect') . ' ' . $e->getMessage();
+            }
             if (is_array($one)) {
                 $built[$id] = $one;
             } else {
@@ -212,6 +229,9 @@ class SGY_Connect_Sender
         if ($reason !== '') {
             return $reason;
         }
+        if (SGY_Connect_Link::surplus_id($productId)) {
+            return SGY_Connect_Sync::build($productId, 'all') + ['notes' => SGY_Connect_Payload::notes($product)];
+        }
         $parts = SGY_Connect_Payload::parts($product);
 
         return ['row' => SGY_Connect_Payload::first_row($product, $parts), 'parts' => $parts, 'names' => array_keys($parts), 'notes' => SGY_Connect_Payload::notes($product)];
@@ -261,7 +281,9 @@ class SGY_Connect_Sender
         if ($result === 'matched') {
             // The listing was made on Surplus-GY and stays as its seller wrote it. What changes here from now on goes over.
             SGY_Connect_Link::settle($productId, $answer);
+            SGY_Connect_Link::set($productId, 'matched', 1);
             SGY_Connect_Payload::remember($productId, $built['parts'], $built['names']);
+            SGY_Connect_Sync::send_a_newer_count($productId, $built);
         } else {
             SGY_Connect_Sync::settle($productId, $built, $answer);
         }
@@ -280,14 +302,18 @@ class SGY_Connect_Sender
     {
         $groups = [];
         $bytes = 0;
+        $options = 0;
         foreach ($built as $id => $one) {
             $size = strlen((string) wp_json_encode($one['row']));
-            if (! $groups || $bytes + $size > self::GROUP_BYTES) {
+            $count = isset($one['row']['variations']) ? count($one['row']['variations']) : 1;
+            if (! $groups || $bytes + $size > self::GROUP_BYTES || $options + $count > self::GROUP_OPTIONS) {
                 $groups[] = [];
                 $bytes = 0;
+                $options = 0;
             }
             $groups[count($groups) - 1][$id] = $one;
             $bytes += $size;
+            $options += $count;
         }
 
         return $groups;

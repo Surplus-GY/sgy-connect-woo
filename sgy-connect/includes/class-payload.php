@@ -12,6 +12,7 @@ class SGY_Connect_Payload
 {
     /** What "always in stock" is sent as. */
     const UNLIMITED = 999998;
+    const UNLIMITED_FROM = 999990;
     const DESCRIPTION_MAX = 2000;
     const MAX_IMAGES = 5;
 
@@ -191,6 +192,14 @@ class SGY_Connect_Payload
         return $row;
     }
 
+    /** The counts in a message, to compare two of them. */
+    public static function counts_in(array $row)
+    {
+        return isset($row['variations'])
+            ? array_map(function ($v) { return [$v['options'], $v['stock']]; }, $row['variations'])
+            : (isset($row['stock']) ? $row['stock'] : null);
+    }
+
     /** The whole product, for its first listing. */
     public static function first_row($product, array $parts)
     {
@@ -260,7 +269,7 @@ class SGY_Connect_Payload
     }
 
     /** A price on Surplus-GY includes tax. A shop that enters its prices without tax adds it at its till, so it is added here. */
-    private static function tax_to_add($product)
+    public static function tax_to_add($product)
     {
         $parent = $product->is_type('variation') ? $product->get_parent_id() : $product->get_id();
         if (wc_prices_include_tax() || (int) SGY_Connect_Link::get($parent, 'is_vat_inclusive') === 2) {

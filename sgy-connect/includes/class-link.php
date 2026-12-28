@@ -16,7 +16,7 @@ class SGY_Connect_Link
     const ANSWERS = ['category_id', 'country_of_manufacture', 'is_vat_inclusive', 'vat_percentage', 'is_pharma', 'product_condition', 'list'];
 
     /** What belongs to the listing. A copy of the product must not have it, or two products would move one listing. */
-    const LISTING = ['product_id', 'linked_id', 'source', 'state', 'approval', 'listed', 'url', 'missing', 'warnings', 'price_paused', 'sent', 'received', 'attempts', 'image_map', 'error', 'synced_at'];
+    const LISTING = ['product_id', 'linked_id', 'source', 'state', 'approval', 'listed', 'url', 'missing', 'warnings', 'price_paused', 'sent', 'received', 'attempts', 'image_map', 'matched', 'to_link', 'error', 'synced_at'];
 
     /** The Surplus-GY listing of a product, or 0. */
     public static function surplus_id($productId)
@@ -44,6 +44,12 @@ class SGY_Connect_Link
     public static function get($productId, $key)
     {
         return get_post_meta($productId, '_sgy_' . $key, true);
+    }
+
+    /** The product's name as typed, for a log or a list: get_the_title() writes it for a page. */
+    public static function title($productId)
+    {
+        return (string) get_post_field('post_title', $productId, 'raw');
     }
 
     public static function set($productId, $key, $value)

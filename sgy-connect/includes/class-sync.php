@@ -47,7 +47,7 @@ class SGY_Connect_Sync
         add_action('before_delete_post', [__CLASS__, 'deleted'], 20, 1);
 
         add_action(self::HOOK, [__CLASS__, 'push'], 10, 1);
-        add_action(self::DELETE_HOOK, [__CLASS__, 'push_delete'], 10, 1);
+        add_action(self::DELETE_HOOK, [__CLASS__, 'push_delete'], 10, 2);
         add_action(self::CHECK_HOOK, [__CLASS__, 'check'], 10, 2);
     }
 
@@ -86,7 +86,7 @@ class SGY_Connect_Sync
         } elseif ($type === 'product' && SGY_Connect_Link::surplus_id($postId)) {
             as_unschedule_all_actions(self::HOOK, [(int) $postId], self::GROUP);
             if (! SGY_Connect_Link::from_surplus($postId)) {
-                as_schedule_single_action(time(), self::DELETE_HOOK, [(int) $postId], self::GROUP);
+                as_schedule_single_action(time(), self::DELETE_HOOK, [(int) $postId, 0], self::GROUP);
             }
         }
     }
@@ -131,6 +131,16 @@ class SGY_Connect_Sync
     {
         $productId = (int) $productId;
         if (! SGY_Connect_Connection::ready() || get_post_type($productId) !== 'product') {
+            return;
+        }
+        if (! SGY_Connect_Connection::introduced()) {
+            self::queue($productId, 300);
+
+            return;
+        }
+        if (! SGY_Connect_Catalogue::finish_link($productId)) {
+            self::queue($productId, 600);
+
             return;
         }
         // Two workers may not send the same product at once: the older count could arrive last.
@@ -194,7 +204,12 @@ class SGY_Connect_Sync
         }
 
         $parts = SGY_Connect_Payload::parts($product);
-        $names = $which === 'all' && ! $fromSurplus ? array_keys($parts) : SGY_Connect_Payload::changed($productId, $parts);
+        // A listing that was written on Surplus-GY keeps its seller's words: only what changes here goes over.
+        $keep = $fromSurplus || (int) SGY_Connect_Link::get($productId, 'matched') === 1;
+        $names = $which === 'all' && ! $keep ? array_keys($parts) : SGY_Connect_Payload::changed($productId, $parts);
+        if ($which === 'all' && ! in_array('status', SGY_Connect_Payload::changed($productId, $parts), true)) {
+            $names = array_values(array_diff($names, ['status'])); // taken off sale on Surplus-GY, it stays off sale
+        }
         $row = SGY_Connect_Payload::row($product, $parts, $names, $which === 'night' && ! $fromSurplus && get_woocommerce_currency() !== 'GYD');
         if (SGY_Connect_Link::get($productId, 'price_paused') === 'resume') {
             $row['resume_price_sync'] = true;
@@ -212,19 +227,41 @@ class SGY_Connect_Sync
             $refused = array_diff($refused, ['price', 'variations']); // its price is set on Surplus-GY: nothing to offer again
         }
         SGY_Connect_Payload::remember($productId, $built['parts'], $built['names'], $refused);
+        if (! empty($answer['product']) && SGY_Connect_Link::from_surplus($productId)) {
+            ( new SGY_Connect_Catalogue(new SGY_Connect_Client()) )->follow($productId, (array) $answer['product'], $built['names'], isset($answer['correlation_id']) ? $answer['correlation_id'] : '');
+        }
+        self::send_a_newer_count($productId, $built);
         $changed = isset($answer['changed']) ? (array) $answer['changed'] : [];
         $warnings = isset($answer['warnings']) ? (array) $answer['warnings'] : [];
         if ($changed || $warnings) {
             SGY_Connect_Logger::log('outbound', 'sync', $warnings ? 'warning' : 'ok',
-                get_the_title($productId) . ': ' . ($changed ? 'updated ' . implode(', ', $changed) : 'nothing changed') . ($warnings ? '. ' . implode('. ', $warnings) : ''),
+                SGY_Connect_Link::title($productId) . ': ' . ($changed ? 'updated ' . implode(', ', $changed) : 'nothing changed') . ($warnings ? '. ' . implode('. ', $warnings) : ''),
                 isset($answer['correlation_id']) ? $answer['correlation_id'] : '');
+        }
+    }
+
+    /** A sale in the shop while the message was on its way: a program that writes the count itself tells nobody. */
+    public static function send_a_newer_count($productId, array $built)
+    {
+        if (isset($built['row']['status']) && ! $built['row']['status']) {
+            return;
+        }
+        $product = self::fresh($productId);
+        if ($product && SGY_Connect_Payload::counts_in(SGY_Connect_Payload::row($product, [], [])) !== SGY_Connect_Payload::counts_in($built['row'])) {
+            self::queue($productId);
         }
     }
 
     private static function lost($productId)
     {
         SGY_Connect_Link::forget($productId);
-        SGY_Connect_Logger::log('outbound', 'sync', 'skipped', get_the_title($productId) . ': its listing no longer belongs to this shop, so it is not kept in step any more');
+        SGY_Connect_Logger::log('outbound', 'sync', 'skipped', SGY_Connect_Link::title($productId) . ': its listing no longer belongs to this shop, so it is not kept in step any more');
+    }
+
+    public static function unreadable($productId, Throwable $e)
+    {
+        SGY_Connect_Link::set($productId, 'error', __('This product could not be read.', 'sgy-connect') . ' ' . $e->getMessage());
+        SGY_Connect_Logger::log('outbound', 'sync', 'error', SGY_Connect_Link::title($productId) . ' could not be read: ' . $e->getMessage());
     }
 
     private static function failed($productId, array $res)
@@ -239,7 +276,7 @@ class SGY_Connect_Sync
         } else {
             delete_post_meta($productId, '_sgy_attempts');
         }
-        SGY_Connect_Logger::log('outbound', 'sync', 'error', get_the_title($productId) . ': ' . $message);
+        SGY_Connect_Logger::log('outbound', 'sync', 'error', SGY_Connect_Link::title($productId) . ': ' . $message);
     }
 
     /** A sale that starts or ends on a date changes the price without anybody saving the product. */
@@ -262,12 +299,15 @@ class SGY_Connect_Sync
         }
     }
 
-    public static function push_delete($productId)
+    public static function push_delete($productId, $attempt = 0)
     {
+        if (! SGY_Connect_Connection::ready()) {
+            return;
+        }
         $res = ( new SGY_Connect_Client() )->delete('/products/' . (int) $productId);
         SGY_Connect_Logger::log('outbound', 'delete', $res['ok'] ? 'ok' : 'error', 'Product ' . (int) $productId . ($res['ok'] ? ' was deleted here, so its listing is off sale' : ' was deleted here, but its listing is still up: ' . SGY_Connect_Connection::explain($res)));
-        if (! $res['ok'] && ($res['status'] === 0 || $res['status'] === 429 || $res['status'] >= 500)) {
-            as_schedule_single_action(time() + 1800, self::DELETE_HOOK, [(int) $productId], self::GROUP);
+        if (! $res['ok'] && $attempt < 9 && ($res['status'] === 0 || $res['status'] === 429 || $res['status'] >= 500)) {
+            as_schedule_single_action(time() + 600 * 2 ** (int) $attempt, self::DELETE_HOOK, [(int) $productId, (int) $attempt + 1], self::GROUP);
         }
     }
 
@@ -286,10 +326,20 @@ class SGY_Connect_Sync
         if (! SGY_Connect_Connection::ready()) {
             return;
         }
+        if (! SGY_Connect_Connection::introduced()) {
+            as_schedule_single_action(time() + 300, self::CHECK_HOOK, [(int) $after, $which], self::GROUP);
+
+            return;
+        }
         $ids = SGY_Connect_Link::ids_after((int) $after, $which === 'all' ? 5 : 20);
         $built = [];
         foreach ($ids as $id) {
-            $one = self::build($id, $which);
+            try {
+                $one = SGY_Connect_Catalogue::finish_link($id) ? self::build($id, $which) : null;
+            } catch (Throwable $e) { // another plugin's product, or a broken one: it may not hold up the rest
+                $one = null;
+                self::unreadable($id, $e);
+            }
             if ($one) {
                 $built[$id] = $one;
             }

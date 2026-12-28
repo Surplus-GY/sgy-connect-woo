@@ -22,12 +22,15 @@ class SGY_Connect_Client
     private $secret;
     /** @var string */
     private $base;
+    /** @var bool the kept key, not one that is being tried */
+    private $kept;
 
     /** Seconds to wait for an answer. A send of new products takes longer: Surplus-GY fetches their pictures. */
     public $timeout = 30;
 
     public function __construct($keyId = null, $secret = null, $base = null)
     {
+        $this->kept   = $keyId === null;
         $this->base   = $base !== null ? $base : (string) get_option('sgy_connect_base_override', '');
         $this->keyId  = $keyId !== null ? $keyId : (string) get_option('sgy_connect_key_id', '');
         $this->secret = $secret !== null ? $secret : (string) get_option('sgy_connect_secret', '');
@@ -173,6 +176,9 @@ class SGY_Connect_Client
             'body'        => $rawBody !== '' ? $rawBody : null,
         ];
 
+        if ($this->kept && SGY_Connect_Connection::is_copy()) {
+            return ['ok' => false, 'status' => 0, 'data' => [], 'error' => 'website_is_a_copy'];
+        }
         $base = $this->base_url();
         if ($base === '') {
             return ['ok' => false, 'status' => 0, 'data' => [], 'error' => 'base_override_refused'];

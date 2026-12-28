@@ -86,11 +86,25 @@ class SGY_Connect_Catalogue
         }
 
         $id = self::find($surplusId);
+        $link = ['surplus_product_id' => $surplusId, 'external_id' => (string) $id];
+        if ($id && ! SGY_Connect_Link::from_surplus($id) && SGY_Connect_Link::get($id, 'to_link') !== '') {
+            return $say('matched', $id, '', $link + ['matched' => true]);
+        }
         if ($id && ! SGY_Connect_Link::from_surplus($id)) {
             return $say('skipped', $id, __('It is in your shop already.', 'sgy-connect'));
         }
         if ($id && get_post_status($id) === 'trash') {
             return $say('skipped', $id, __('It is in your shop\'s bin. Restore it or delete it for good first.', 'sgy-connect'));
+        }
+        if ($id && SGY_Connect_Link::get($id, 'to_link') !== '') {
+            return $say('created', $id, '', $link);
+        }
+        if ($id) {
+            // Here already and linked: everything is taken afresh, through the same road as any later change.
+            delete_post_meta($id, '_sgy_received');
+            SGY_Connect_Sync::push($id);
+
+            return $say('updated', $id, (string) SGY_Connect_Link::get($id, 'error'));
         }
         $rate = $this->rate();
         if ($rate === null) {
@@ -99,7 +113,7 @@ class SGY_Connect_Catalogue
         $withOptions = (int) (isset($row['product_type']) ? $row['product_type'] : 1) === 2 && ! empty($row['variants']) && ! empty($row['attributes']);
 
         // The shop sells this already under the same stock code: the two are tied together and neither is rewritten.
-        $same = ! $id && ! empty($row['sku']) ? (int) wc_get_product_id_by_sku((string) $row['sku']) : 0;
+        $same = ! empty($row['sku']) ? (int) wc_get_product_id_by_sku((string) $row['sku']) : 0;
         if ($same) {
             $product = wc_get_product($same);
             if (! $product || $product->is_type('variation') || SGY_Connect_Link::surplus_id($same) || $product->is_type('variable') !== $withOptions) {
@@ -108,25 +122,22 @@ class SGY_Connect_Catalogue
             }
             SGY_Connect_Link::attach($same, $surplusId, 'store');
             SGY_Connect_Link::settle($same, self::standing_of($row) + ['price_sync_paused' => true]);
+            SGY_Connect_Link::set($same, 'matched', 1);
+            SGY_Connect_Link::set($same, 'to_link', 'matched');
             $parts = SGY_Connect_Payload::parts($product);
             SGY_Connect_Payload::remember($same, $parts, array_keys($parts));
-            SGY_Connect_Sync::queue($same); // its own count goes over
-
             return $say('matched', $same, '', ['surplus_product_id' => $surplusId, 'external_id' => (string) $same, 'matched' => true]);
         }
 
-        $isNew = ! $id;
         try {
-            $id = SGY_Connect_Sync::without_push(function () use ($id, $row, $rate, $withOptions) {
-                $product = $id ? wc_get_product($id) : ($withOptions ? new WC_Product_Variable() : new WC_Product_Simple());
-
-                return $this->write($product, $row, array_keys(self::PARTS), $rate, $withOptions, ! $id);
+            $id = SGY_Connect_Sync::without_push(function () use ($row, $rate, $withOptions) {
+                return $this->write($withOptions ? new WC_Product_Variable() : new WC_Product_Simple(), $row, array_keys(self::PARTS), $rate, $withOptions, true);
             });
         } catch (Throwable $e) {
             return $say('error', 0, $e->getMessage());
         }
 
-        return $say($isNew ? 'created' : 'updated', $id, '', ['surplus_product_id' => $surplusId, 'external_id' => (string) $id]);
+        return $say('created', $id, '', ['surplus_product_id' => $surplusId, 'external_id' => (string) $id]);
     }
 
     /** Bring one product in and tell Surplus-GY which one it is here. */
@@ -140,24 +151,73 @@ class SGY_Connect_Catalogue
         return $out;
     }
 
+    /**
+     * Tell Surplus-GY which products these are here. From then on it keeps every sale for this shop, and it answers with
+     * its stock at that moment: whatever was sold since the count was copied is made good.
+     */
     public function link(array $links)
     {
-        return ! $links || $this->client->post('/catalogue/link-batch', ['links' => array_values($links)])['ok'];
+        if (! $links) {
+            return true;
+        }
+        $res = $this->client->post('/catalogue/link-batch', ['links' => array_values($links)]);
+        SGY_Connect_Connection::note($res);
+        if (! $res['ok']) {
+            return false;
+        }
+        $stock = isset($res['data']['stock']) ? (array) $res['data']['stock'] : [];
+        foreach ($links as $link) {
+            $id = (int) $link['external_id'];
+            $copied = SGY_Connect_Link::get($id, 'to_link');
+            if (! isset($stock[$link['surplus_product_id']])) {
+                SGY_Connect_Link::forget($id); // deleted on Surplus-GY meanwhile
+                continue;
+            }
+            if (is_array($copied)) {
+                SGY_Connect_Stock::catch_up($id, $copied, (array) $stock[$link['surplus_product_id']]);
+            }
+            delete_post_meta($id, '_sgy_to_link');
+            SGY_Connect_Sync::queue($id); // what changed here meanwhile, the count included
+        }
+
+        return true;
     }
 
-    /** A product that began on Surplus-GY changed there. */
-    public function follow($productId, array $row, $correlationId = '')
+    /** Finish a link that Surplus-GY has not heard of yet. @return bool false when it still has not */
+    public static function finish_link($productId)
+    {
+        if (SGY_Connect_Link::get($productId, 'to_link') === '') {
+            return true;
+        }
+        $link = ['surplus_product_id' => SGY_Connect_Link::surplus_id($productId), 'external_id' => (string) $productId];
+
+        return ( new self(new SGY_Connect_Client()) )->link([$link + (SGY_Connect_Link::from_surplus($productId) ? [] : ['matched' => true])]);
+    }
+
+    /**
+     * A product that began on Surplus-GY, as it is there now.
+     *
+     * @param  string[] $justSent  parts this shop sent in the same exchange: Surplus-GY's figure is this shop's own, turned
+     *                             into its currency and units and back, so it is not written over what the seller typed
+     */
+    public function follow($productId, array $row, array $justSent = [], $correlationId = '')
     {
         $product = SGY_Connect_Sync::fresh($productId);
         if (! $product || $product->get_status() === 'trash') {
             return;
         }
         $received = array_filter((array) SGY_Connect_Link::get($productId, 'received'));
+        $own = $this->parts_of($justSent, $product, $row);
         $names = [];
         foreach (self::prints($row) as $name => $print) {
-            if (! isset($received[$name]) || $received[$name] !== $print) {
+            if (in_array($name, $own, true)) {
+                $received[$name] = $print;
+            } elseif (! isset($received[$name]) || $received[$name] !== $print) {
                 $names[] = $name;
             }
+        }
+        if ($own) {
+            SGY_Connect_Link::set($productId, 'received', $received);
         }
         if (! $names) {
             return;
@@ -176,6 +236,26 @@ class SGY_Connect_Catalogue
         }
     }
 
+    /** The names above for parts of a message. A size that is new on Surplus-GY is taken even when prices were just sent. */
+    private function parts_of(array $sent, $product, array $row)
+    {
+        $out = [];
+        foreach ($sent as $name) {
+            $map = ['title' => 'title', 'long_description' => 'description', 'sku' => 'sku', 'price' => 'price', 'options' => 'options'];
+            $out[] = isset($map[$name]) ? $map[$name] : (strpos($name, 'surplus.max_') === 0 ? 'size' : (strpos($name, 'surplus.') === 0 ? 'answers' : ''));
+        }
+        if (array_intersect(['price', 'options'], $out) && ! empty($row['variants'])) {
+            $out[] = 'options';
+            foreach ($row['variants'] as $variant) {
+                if (! SGY_Connect_Variations::find($product, (array) $variant['options'])) {
+                    return array_diff($out, ['options']);
+                }
+            }
+        }
+
+        return array_unique(array_filter($out));
+    }
+
     /** Write some parts of a Surplus-GY product onto the shop's product. @return int its id */
     private function write($product, array $row, array $names, $rate, $withOptions, $isNew)
     {
@@ -192,10 +272,16 @@ class SGY_Connect_Catalogue
                 $product->set_sku((string) $row['sku']);
             }
         }
+        if ($isNew && wc_tax_enabled() && WC()->countries->get_base_country() === 'GY' && (int) (isset($row['is_vat_inclusive']) ? $row['is_vat_inclusive'] : 0) === 2) {
+            $product->set_tax_status('none'); // no VAT on it, so the till must not add any
+        }
+        if (! $isNew && $has('answers')) {
+            self::write_answers($product->get_id(), $row); // before the price, which depends on them
+        }
         if (! $withOptions && $has('price')) {
-            $regular = self::store_price($row, 'price', $rate);
+            $regular = self::store_price($row, 'price', $rate, $product);
             if ($regular !== null) {
-                $sale = self::store_price($row, 'discounted_price', $rate);
+                $sale = self::store_price($row, 'discounted_price', $rate, $product);
                 $product->set_regular_price((string) $regular);
                 $product->set_sale_price($sale === null ? '' : (string) $sale);
             }
@@ -226,15 +312,13 @@ class SGY_Connect_Catalogue
         }
         if ($isNew) {
             SGY_Connect_Link::attach($id, $row['surplus_product_id'], 'surplus');
+            SGY_Connect_Link::set($id, 'to_link', ['total' => (int) (isset($row['stock']) ? $row['stock'] : 0), 'options' => array_map(function ($v) {
+                return ['options' => (array) $v['options'], 'stock' => (int) $v['stock']];
+            }, $withOptions ? (array) $row['variants'] : [])]);
+            self::write_answers($id, $row);
         }
         if ($withOptions && ($isNew || array_intersect(['options', 'price'], $names))) {
             SGY_Connect_Variations::apply_to_woo(wc_get_product($id), $row, $rate, $isNew, $rate !== null);
-        }
-        if ($has('answers')) {
-            foreach (['category_id' => 'category_id', 'country_of_manufacture' => 'country_code', 'is_vat_inclusive' => 'is_vat_inclusive', 'vat_percentage' => 'vat_percentage', 'product_condition' => 'product_condition'] as $ours => $theirs) {
-                SGY_Connect_Link::set($id, $ours, isset($row[$theirs]) ? (string) $row[$theirs] : '');
-            }
-            SGY_Connect_Link::set($id, 'is_pharma', empty($row['is_pharma']) ? 'no' : 'yes');
         }
         if ($has('images') && ! empty($row['images'])) {
             $this->write_images($id, (array) $row['images']);
@@ -257,6 +341,14 @@ class SGY_Connect_Catalogue
         SGY_Connect_Payload::remember($id, $parts, $sent);
 
         return $id;
+    }
+
+    private static function write_answers($id, array $row)
+    {
+        foreach (['category_id' => 'category_id', 'country_of_manufacture' => 'country_code', 'is_vat_inclusive' => 'is_vat_inclusive', 'vat_percentage' => 'vat_percentage', 'product_condition' => 'product_condition'] as $ours => $theirs) {
+            SGY_Connect_Link::set($id, $ours, isset($row[$theirs]) ? (string) $row[$theirs] : '');
+        }
+        SGY_Connect_Link::set($id, 'is_pharma', empty($row['is_pharma']) ? 'no' : 'yes');
     }
 
     private static function standing_of(array $row)
@@ -290,19 +382,22 @@ class SGY_Connect_Catalogue
 
     // ── helpers ───────────────────────────────────────────────────────────────────────────────────
 
-    /** A Surplus-GY price in this shop's currency, or null when there is none. Whole Guyana dollars stay whole. */
-    public static function store_price(array $row, $key, $rate)
+    /**
+     * A Surplus-GY price as this shop writes it, or null when there is none: in its currency and, where the shop adds tax
+     * at its till, without that tax. Whole Guyana dollars stay whole.
+     */
+    public static function store_price(array $row, $key, $rate, $product)
     {
-        if (isset($row[$key . '_converted'])) {
-            return $row[$key . '_converted'];
-        }
+        $price = isset($row[$key . '_converted']) ? (float) $row[$key . '_converted']
+            : ($rate !== null && isset($row[$key]) ? round((float) $row[$key] * $rate, 2) : 0.0);
+        $tax = SGY_Connect_Payload::tax_to_add($product);
 
-        return $rate !== null && isset($row[$key]) && (float) $row[$key] > 0 ? round((float) $row[$key] * $rate, 2) : null;
+        return $price > 0 ? ($tax > 0 ? round($price / (1 + $tax / 100), 4) : $price) : null;
     }
 
     public static function set_count($product, $count)
     {
-        $counted = $count < 999990;
+        $counted = $count < SGY_Connect_Payload::UNLIMITED_FROM;
         $product->set_manage_stock($counted);
         if ($counted) {
             $product->set_stock_quantity($count);

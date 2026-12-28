@@ -249,9 +249,10 @@ class SGY_Connect_Variations
             $variation->set_attributes($map);
 
             if ($isNew || $prices) {
-                $regular = SGY_Connect_Catalogue::store_price($variant, 'regular_price', $fxRate);
+                $taxed = $isNew ? $product : $variation;
+                $regular = SGY_Connect_Catalogue::store_price($variant, 'regular_price', $fxRate, $taxed);
                 if ($regular !== null) {
-                    $sale = SGY_Connect_Catalogue::store_price($variant, 'sale_price', $fxRate);
+                    $sale = SGY_Connect_Catalogue::store_price($variant, 'sale_price', $fxRate, $taxed);
                     $variation->set_regular_price((string) $regular);
                     $variation->set_sale_price($sale === null ? '' : (string) $sale);
                 }
@@ -260,6 +261,9 @@ class SGY_Connect_Variations
                 SGY_Connect_Catalogue::set_count($variation, isset($variant['stock']) ? (int) $variant['stock'] : 0);
             }
             $variation->save();
+            if ($isNew && ! empty($variant['waiting_changes'])) {
+                SGY_Connect_Stock::in_count_already($product->get_id(), (array) $variant['waiting_changes']);
+            }
         }
 
         foreach ($existing as $child) {
