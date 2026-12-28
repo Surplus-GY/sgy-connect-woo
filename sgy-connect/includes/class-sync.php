@@ -146,13 +146,7 @@ class SGY_Connect_Sync
 
             return;
         }
-        // Two workers may not send the same product at once: the older count could arrive last.
-        $lock = self::LOCK . $productId;
-        $since = SGY_Connect_Claim::value($lock);
-        if ($since !== null && time() - $since > 180) {
-            SGY_Connect_Claim::release($lock);
-        }
-        if (SGY_Connect_Claim::take($lock, time()) === false) {
+        if (! self::take($productId)) {
             self::queue($productId, 15);
 
             return;
@@ -180,9 +174,21 @@ class SGY_Connect_Sync
                 self::failed($productId, $res);
             }
         } finally {
-            SGY_Connect_Claim::release($lock);
+            SGY_Connect_Claim::release(self::LOCK . $productId);
             self::queue_next_sale($productId);
         }
+    }
+
+    /** Two workers may not send the same product at once: the older count could arrive last. A sale of an option that is being added waits for it too. */
+    private static function take($productId)
+    {
+        $lock = self::LOCK . $productId;
+        $since = SGY_Connect_Claim::value($lock);
+        if ($since !== null && time() - $since > 180) {
+            SGY_Connect_Claim::release($lock);
+        }
+
+        return SGY_Connect_Claim::take($lock, time()) !== false;
     }
 
     /**
@@ -226,10 +232,6 @@ class SGY_Connect_Sync
         if (SGY_Connect_Link::get($productId, 'price_paused') === 'resume') {
             $row['resume_price_sync'] = true;
         }
-        if ($fromSurplus) {
-            $row['from_surplus'] = true;
-        }
-
         return ['row' => $row, 'parts' => $parts, 'names' => $names];
     }
 
@@ -269,7 +271,7 @@ class SGY_Connect_Sync
 
     private static function lost($productId)
     {
-        SGY_Connect_Link::forget($productId);
+        SGY_Connect_Link::lose($productId);
         SGY_Connect_Logger::log('outbound', 'sync', 'skipped', SGY_Connect_Link::title($productId) . ': its listing no longer belongs to this shop, so it is not kept in step any more');
     }
 
@@ -373,11 +375,25 @@ class SGY_Connect_Sync
         }
         $last = $ids ? end($ids) : (int) $after;
         foreach (SGY_Connect_Sender::by_size($built) as $group) {
+            // The answer about a product from Surplus-GY may add an option here.
+            $held = [];
+            foreach (array_filter(array_keys($group), ['SGY_Connect_Link', 'from_surplus']) as $id) {
+                if (self::take($id)) {
+                    $held[] = self::LOCK . $id;
+                } else {
+                    unset($group[$id]);
+                    self::queue($id, 60);
+                }
+            }
+            if (! $group) {
+                continue;
+            }
             $client = new SGY_Connect_Client();
             $client->timeout = 120;
             $res = $client->post('/products/sync', ['products' => array_values(array_map(function ($b) { return $b['row']; }, $group))]);
             SGY_Connect_Connection::note($res);
             if (! $res['ok']) {
+                array_map(['SGY_Connect_Claim', 'release'], $held);
                 foreach (array_keys($group) as $id) {
                     self::queue($id, 600); // each on its own, so one of them cannot hold up the others
                 }
@@ -393,9 +409,14 @@ class SGY_Connect_Sync
                 } elseif ($answer['result'] === 'error') {
                     SGY_Connect_Link::set($id, 'error', implode(' ', (array) $answer['errors']));
                 } else {
-                    self::settle($id, $group[$id], $answer);
+                    try {
+                        self::settle($id, $group[$id], $answer);
+                    } catch (Throwable $e) {
+                        self::unreadable($id, $e);
+                    }
                 }
             }
+            array_map(['SGY_Connect_Claim', 'release'], $held);
         }
 
         $state = (array) get_option('sgy_connect_check', []);

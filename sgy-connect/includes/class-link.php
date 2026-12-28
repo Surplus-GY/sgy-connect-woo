@@ -16,7 +16,7 @@ class SGY_Connect_Link
     const ANSWERS = ['category_id', 'country_of_manufacture', 'is_vat_inclusive', 'vat_percentage', 'is_pharma', 'product_condition', 'list'];
 
     /** What belongs to the listing. A copy of the product must not have it, or two products would move one listing. */
-    const LISTING = ['product_id', 'linked_id', 'source', 'state', 'approval', 'listed', 'url', 'missing', 'warnings', 'price_paused', 'sent', 'received', 'attempts', 'image_map', 'matched', 'to_link', 'making', 'error', 'synced_at'];
+    const LISTING = ['product_id', 'linked_id', 'source', 'state', 'approval', 'listed', 'url', 'missing', 'warnings', 'price_paused', 'sent', 'received', 'attempts', 'image_map', 'matched', 'to_link', 'making', 'was', 'error', 'synced_at'];
 
     /** The Surplus-GY listing of a product, or 0. */
     public static function surplus_id($productId)
@@ -62,6 +62,7 @@ class SGY_Connect_Link
         self::set($productId, 'product_id', (int) $surplusId);
         self::set($productId, 'linked_id', (int) $productId);
         self::set($productId, 'source', $source);
+        delete_post_meta($productId, '_sgy_was');
     }
 
     /** Keep Surplus-GY's answer about one product. */
@@ -79,6 +80,14 @@ class SGY_Connect_Link
         self::set($productId, 'synced_at', time());
         delete_post_meta($productId, '_sgy_error');
         delete_post_meta($productId, '_sgy_attempts');
+    }
+
+    /** Surplus-GY does not know this link: another key made it. The number stays, so that the listing is found again and not made twice. */
+    public static function lose($productId)
+    {
+        $was = (int) self::get($productId, 'product_id');
+        self::forget($productId);
+        self::set($productId, 'was', $was);
     }
 
     /** The product is no longer tied to a listing. The seller's answers stay. */

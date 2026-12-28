@@ -205,6 +205,7 @@ class SGY_Connect_Payload
     {
         $row = self::row($product, $parts, array_keys($parts));
         $row['match_existing'] = true; // a listing with the same stock code is this product, not a second one
+        $row += array_filter(['listing' => (int) SGY_Connect_Link::get($product->get_id(), 'was')]);
         if (SGY_Connect_Variations::is_variable($product)) {
             $row['is_variable'] = true;
         }

@@ -275,8 +275,8 @@ class SGY_Connect_Sender
     {
         $result = isset($answer['result']) ? $answer['result'] : 'error';
         if ($result === 'unknown') {
-            // Another connection had its link. It goes as a new product, which finds its listing again by its stock code.
-            SGY_Connect_Link::forget($productId);
+            // Another connection had its link. It goes as a new product, which finds its listing again by its number.
+            SGY_Connect_Link::lose($productId);
             $built = self::build($productId);
             $res = is_array($built) ? self::post([$productId => $built]) : null;
             $answer = $res && $res['ok'] ? $res['data']['results'][0] : ['errors' => $res ? SGY_Connect_Connection::explain($res) : $built];
