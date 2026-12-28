@@ -23,7 +23,7 @@ asort($options);
     <table class="sgy-table" id="sgy-mappings">
         <thead><tr><th scope="col"><?php esc_html_e('In your shop', 'sgy-connect'); ?></th><th scope="col"><?php esc_html_e('On Surplus-GY', 'sgy-connect'); ?></th></tr></thead>
         <tbody>
-        <?php foreach ($ours as $term) : ?>
+        <?php foreach ($ours as $term) : if (! $term->count && ! isset($matched[$term->slug])) { continue; } ?>
             <tr>
                 <td><label for="sgy-m-<?php echo (int) $term->term_id; ?>"><?php echo esc_html($term->name); ?></label> <small><?php echo esc_html(sprintf(_n('%d product', '%d products', $term->count, 'sgy-connect'), $term->count)); ?></small></td>
                 <td><select id="sgy-m-<?php echo (int) $term->term_id; ?>" data-slug="<?php echo esc_attr($term->slug); ?>">
@@ -42,9 +42,9 @@ asort($options);
 <section class="sgy-card" id="sgy-send" data-job="<?php echo esc_attr(wp_json_encode($job)); ?>">
     <h2><?php esc_html_e('2. Send your products', 'sgy-connect'); ?></h2>
     <p><?php
-        $missing = array_diff(['country_of_manufacture', 'product_condition', 'is_pharma'], array_keys(SGY_Connect_Settings::defaults()));
+        $missing = array_diff(['brand', 'country_of_manufacture', 'product_condition', 'is_pharma'], array_keys(SGY_Connect_Settings::defaults()));
         echo $missing
-            ? wp_kses_post(sprintf(__('Surplus-GY also asks where a product is made, its condition and whether it is a medicine. <a href="%s">Answer once for every product</a>, and change it on the ones that differ.', 'sgy-connect'), esc_url(SGY_Connect_Admin::url('settings') . '#sgy-answers')))
+            ? wp_kses_post(sprintf(__('Surplus-GY also asks for the brand, where a product is made, its condition and whether it is a medicine. <a href="%s">Answer once for every product</a>, and change it on the ones that differ.', 'sgy-connect'), esc_url(SGY_Connect_Admin::url('settings') . '#sgy-answers')))
             : esc_html__('It runs in the background, so you can leave the page.', 'sgy-connect'); ?></p>
     <p>
         <button type="button" class="button button-primary" id="sgy-send-start"><?php echo $job['status'] === 'idle' ? esc_html__('Send your products', 'sgy-connect') : esc_html__('Send again', 'sgy-connect'); ?></button>
