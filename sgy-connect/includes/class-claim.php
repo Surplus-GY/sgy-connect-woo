@@ -44,6 +44,17 @@ class SGY_Connect_Claim
         return $value === null ? null : (int) $value;
     }
 
+    /** Hold a claim for longer. @return bool false when it is somebody else's by now */
+    public static function renew($name, $old, $new)
+    {
+        global $wpdb;
+        if ($old !== $new) {
+            $wpdb->query($wpdb->prepare("UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s", (string) (int) $new, $name, (string) (int) $old));
+        }
+
+        return self::value($name) === (int) $new;
+    }
+
     public static function release($name)
     {
         global $wpdb;

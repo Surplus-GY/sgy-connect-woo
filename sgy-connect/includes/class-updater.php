@@ -46,7 +46,7 @@ class SGY_Connect_Updater
             return $reply;
         }
         if (strpos((string) $package, self::RELEASE_DOWNLOAD_PREFIX) !== 0) {
-            return new WP_Error('sgy_connect_package_refused', 'Surplus GY Connect updates are only installed from the plugin\'s own GitHub releases.');
+            return new WP_Error('sgy_connect_package_refused', 'Surplus-GY Connect updates are only installed from the plugin\'s own GitHub releases.');
         }
 
         $digest = wp_remote_get($package . '.sha256', ['timeout' => 15, 'headers' => ['User-Agent' => 'sgy-connect']]);
@@ -202,10 +202,10 @@ class SGY_Connect_Updater
         }
 
         return (object) [
-            'name'          => 'Surplus GY Connect',
+            'name'          => 'Surplus-GY Connect',
             'slug'          => 'sgy-connect',
             'version'       => $latest['version'],
-            'author'        => 'Surplus GY',
+            'author'        => 'Surplus-GY',
             'homepage'      => $latest['url'],
             'download_link' => $latest['zip'],
             'sections'      => ['changelog' => wp_kses_post(nl2br($latest['notes']))],

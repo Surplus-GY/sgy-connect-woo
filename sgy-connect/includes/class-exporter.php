@@ -3,7 +3,7 @@
 /**
  * One-click product CSV export, wrapped around WooCommerce's own exporter so the file re-imports
  * cleanly anywhere. This exists so a vendor who does not know about Woo's built-in Tools -> Export
- * can get their catalogue out with a single button inside the Surplus GY plugin.
+ * can get their catalogue out with a single button inside the Surplus-GY plugin.
  *
  * @package SGY_Connect
  */
@@ -18,14 +18,6 @@ class SGY_Connect_Exporter
     {
         // admin-post handler (a normal form POST, not AJAX, so the browser downloads the file).
         add_action('admin_post_' . self::ACTION, [$this, 'download']);
-    }
-
-    /** How many published products exist (shown on the export screen). */
-    public static function product_count()
-    {
-        $counts = wp_count_posts('product');
-
-        return isset($counts->publish) ? (int) $counts->publish : 0;
     }
 
     /**

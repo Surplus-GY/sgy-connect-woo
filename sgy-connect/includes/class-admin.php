@@ -1,9 +1,5 @@
 <?php
-/**
- * Admin UI: the top-level "Surplus GY" menu with the Connect (settings + health check), Import and Logs
- * screens. The Connect screen is where a vendor pastes the key pair issued on their Surplus dashboard;
- * the key prefix decides staging vs prod.
- */
+/** The Surplus-GY screens in wp-admin and the requests they make. */
 
 if (! defined('ABSPATH')) {
     exit;
@@ -11,304 +7,270 @@ if (! defined('ABSPATH')) {
 
 class SGY_Connect_Admin
 {
-    /** @var SGY_Connect_Client */
-    private $client;
-
-    public function __construct(SGY_Connect_Client $client)
-    {
-        $this->client = $client;
-    }
+    const PAGES = ['sgy-connect' => 'overview', 'sgy-connect-send' => 'send', 'sgy-connect-import' => 'import', 'sgy-connect-settings' => 'settings', 'sgy-connect-activity' => 'activity'];
 
     public function register()
     {
         add_action('admin_menu', [$this, 'menu']);
         add_action('admin_init', [$this, 'register_settings']);
-        add_action('wp_ajax_sgy_connect_health', [$this, 'ajax_health']);
-        add_action('wp_ajax_sgy_connect_import', [$this, 'ajax_import']);
-        add_action('wp_ajax_sgy_connect_save_mappings', [$this, 'ajax_save_mappings']);
-        add_action('wp_ajax_sgy_connect_force_sync', [$this, 'ajax_force_sync']);
-        add_action('wp_ajax_sgy_connect_surplus_fetch', [$this, 'ajax_surplus_fetch']);
-        add_action('wp_ajax_sgy_connect_surplus_import', [$this, 'ajax_surplus_import']);
-        add_action('wp_ajax_sgy_connect_bulk_start', [$this, 'ajax_bulk_start']);
-        add_action('wp_ajax_sgy_connect_bulk_progress', [$this, 'ajax_bulk_progress']);
-        add_action('wp_ajax_sgy_connect_bulk_cancel', [$this, 'ajax_bulk_cancel']);
         add_action('admin_enqueue_scripts', [$this, 'assets']);
+        add_action('admin_notices', [$this, 'notices']);
+        add_filter('plugin_action_links_' . SGY_CONNECT_BASENAME, [$this, 'plugin_links']);
+        foreach (['connect', 'disconnect', 'reconnect', 'copy', 'moved', 'mappings', 'send_start', 'send_progress', 'send_stop', 'send_resume', 'check_all', 'fetch', 'bring_in', 'all_start', 'all_progress', 'all_stop'] as $name) {
+            add_action('wp_ajax_sgy_connect_' . $name, function () use ($name) {
+                if (! current_user_can('manage_woocommerce') || ! check_ajax_referer('sgy_connect', 'nonce', false)) {
+                    wp_send_json_error(['message' => __('Your sign-in has expired. Reload the page.', 'sgy-connect')], 403);
+                }
+                $this->{'ajax_' . $name}();
+            });
+        }
     }
 
     public function menu()
     {
-        add_menu_page(
-            __('Surplus GY', 'sgy-connect'),
-            __('Surplus GY', 'sgy-connect'),
-            'manage_woocommerce',
-            'sgy-connect',
-            [$this, 'render_dashboard'],
-            'dashicons-store',
-            56
-        );
-        add_submenu_page('sgy-connect', __('Dashboard', 'sgy-connect'), __('Dashboard', 'sgy-connect'), 'manage_woocommerce', 'sgy-connect', [$this, 'render_dashboard']);
-        add_submenu_page('sgy-connect', __('Connect', 'sgy-connect'), __('Connect', 'sgy-connect'), 'manage_woocommerce', 'sgy-connect-connect', [$this, 'render_connect']);
-        add_submenu_page('sgy-connect', __('Import from Surplus', 'sgy-connect'), __('Import from Surplus', 'sgy-connect'), 'manage_woocommerce', 'sgy-connect-surplus', [$this, 'render_surplus']);
-        add_submenu_page('sgy-connect', __('Send to Surplus', 'sgy-connect'), __('Send to Surplus', 'sgy-connect'), 'manage_woocommerce', 'sgy-connect-import', [$this, 'render_import']);
-        add_submenu_page('sgy-connect', __('Export to CSV', 'sgy-connect'), __('Export to CSV', 'sgy-connect'), 'manage_woocommerce', 'sgy-connect-export', [$this, 'render_export']);
-        add_submenu_page('sgy-connect', __('Sync log', 'sgy-connect'), __('Sync log', 'sgy-connect'), 'manage_woocommerce', 'sgy-connect-logs', [$this, 'render_logs']);
+        add_menu_page(__('Surplus-GY', 'sgy-connect'), __('Surplus-GY', 'sgy-connect'), 'manage_woocommerce', 'sgy-connect', [$this, 'render'], 'dashicons-store', 56);
+        $titles = [
+            'overview' => __('Overview', 'sgy-connect'), 'send' => __('Send to Surplus-GY', 'sgy-connect'), 'import' => __('Bring in from Surplus-GY', 'sgy-connect'),
+            'settings' => __('Settings', 'sgy-connect'), 'activity' => __('Activity', 'sgy-connect'),
+        ];
+        foreach (self::PAGES as $slug => $view) {
+            add_submenu_page('sgy-connect', $titles[$view], $titles[$view], 'manage_woocommerce', $slug, [$this, 'render']);
+        }
+    }
+
+    public static function url($view, array $args = [])
+    {
+        return add_query_arg($args, admin_url('admin.php?page=' . array_search($view, self::PAGES, true)));
+    }
+
+    public function plugin_links($links)
+    {
+        return array_merge(['<a href="' . esc_url(self::url('settings')) . '">' . esc_html__('Settings', 'sgy-connect') . '</a>'], (array) $links);
+    }
+
+    private static function current()
+    {
+        $page = isset($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';
+
+        return isset(self::PAGES[$page]) ? self::PAGES[$page] : '';
     }
 
     public function register_settings()
     {
-        register_setting('sgy_connect', 'sgy_connect_key_id', ['sanitize_callback' => 'sanitize_text_field']);
-        register_setting('sgy_connect', 'sgy_connect_secret', ['sanitize_callback' => 'sanitize_text_field']);
+        register_setting('sgy_connect_answers', SGY_Connect_Settings::DEFAULTS, ['sanitize_callback' => ['SGY_Connect_Settings', 'clean_defaults'], 'default' => []]);
+        register_setting('sgy_connect_answers', SGY_Connect_Settings::AUTO_SEND, ['sanitize_callback' => function ($v) { return $v === 'yes' ? 'yes' : 'no'; }]);
+        add_filter('option_page_capability_sgy_connect_answers', function () { return 'manage_woocommerce'; });
+        // A new answer goes to every product that has none of its own.
+        add_action('update_option_' . SGY_Connect_Settings::DEFAULTS, function () {
+            if (SGY_Connect_Connection::ready()) {
+                SGY_Connect_Sync::start_check('night');
+            }
+        });
     }
 
-    public function assets($hook)
+    public function assets()
     {
-        if (strpos((string) $hook, 'sgy-connect') === false) {
+        $view = self::current();
+        $screen = get_current_screen();
+        if ($view === '' && ! ($screen && $screen->post_type === 'product')) {
             return;
         }
-        wp_enqueue_script('sgy-connect-admin', SGY_CONNECT_URL . 'assets/admin.js', ['jquery'], SGY_CONNECT_VERSION, true);
-        wp_localize_script('sgy-connect-admin', 'SGYConnect', [
-            'ajaxUrl' => admin_url('admin-ajax.php'),
-            'nonce'   => wp_create_nonce('sgy_connect'),
-            'i18n'    => [
-                'importing' => __('Importing…', 'sgy-connect'),
-                'done'      => __('Done', 'sgy-connect'),
-                'failed'    => __('Failed', 'sgy-connect'),
+        wp_enqueue_style('sgy-connect', SGY_CONNECT_URL . 'assets/admin.css', [], SGY_CONNECT_VERSION);
+        if ($view === '') {
+            return;
+        }
+        wp_enqueue_script('sgy-connect', SGY_CONNECT_URL . 'assets/admin.js', [], SGY_CONNECT_VERSION, true);
+        wp_localize_script('sgy-connect', 'SGYConnect', [
+            'url'   => admin_url('admin-ajax.php'),
+            'nonce' => wp_create_nonce('sgy_connect'),
+            'say'   => [
+                'offline'    => __('The request did not go through. Check your internet connection and try again.', 'sgy-connect'),
+                'connecting' => __('Connecting…', 'sgy-connect'),
+                'saved'      => __('Saved', 'sgy-connect'),
+                'disconnect' => __('Disconnect this shop? Your listings stay on Surplus-GY, but prices, details and stock are no longer kept in step.', 'sgy-connect'),
+                'progress'   => __('%1$s of %2$s products', 'sgy-connect'),
+                'sent'       => __('%1$s sent for the first time, %2$s brought up to date, %3$s matched to a listing you had, %4$s left out, %5$s failed.', 'sgy-connect'),
+                'brought'    => __('%1$s brought in, %2$s matched to a product you had, %3$s passed over, %4$s failed.', 'sgy-connect'),
+                'stopped'    => __('Stopped.', 'sgy-connect'),
+                'none'       => __('No products found.', 'sgy-connect'),
+                'bring'      => __('Bring in', 'sgy-connect'),
+                'again'      => __('Take everything again', 'sgy-connect'),
+                'here'       => __('In your shop', 'sgy-connect'),
+                'busy'       => __('Bringing in…', 'sgy-connect'),
+                'done'       => __('Done', 'sgy-connect'),
+                'stock'      => __('%s in stock', 'sgy-connect'),
+                'always'     => __('Always in stock', 'sgy-connect'),
+                'page'       => __('Page %1$s of %2$s', 'sgy-connect'),
+                'previous'   => __('Previous', 'sgy-connect'),
+                'next'       => __('Next', 'sgy-connect'),
+                'choose'     => __('Choose %s', 'sgy-connect'),
+                'chosen'     => __('Bring in %s chosen', 'sgy-connect'),
+                'bringAll'   => __('Bring every product you sell on Surplus-GY into this shop? It runs in the background, so you can leave the page.', 'sgy-connect'),
             ],
         ]);
-        wp_enqueue_style('sgy-connect-admin', SGY_CONNECT_URL . 'assets/admin.css', [], SGY_CONNECT_VERSION);
     }
 
-    // ---- screens -----------------------------------------------------------------------------------
-
-    public function render_connect()
+    public function render()
     {
-        $keyId  = (string) get_option('sgy_connect_key_id', '');
-        $secret = (string) get_option('sgy_connect_secret', '');
-        $env = $this->client->environment();
-        include SGY_CONNECT_DIR . 'views/connect.php';
-    }
-
-    public function render_import()
-    {
-        $schema = ( new SGY_Connect_Schema($this->client) )->get(true);
-        include SGY_CONNECT_DIR . 'views/import.php';
-    }
-
-    public function render_logs()
-    {
-        $logs = SGY_Connect_Logger::recent(150);
-        include SGY_CONNECT_DIR . 'views/logs.php';
-    }
-
-    public function render_dashboard()
-    {
-        $configured   = $this->client->is_configured();
-        $env          = $this->client->environment();
-        // ⚠️ NOT `get_option('sgy_connect_webhook_secret')`. That option is written before the
-        // registration call and survives a refusal, so it answered "ready" for a store Surplus can
-        // send nothing to. See ensure_webhook_registered().
-        $webhookReady = self::webhook_is_registered();
-        $webhookError = (string) get_option('sgy_connect_webhook_error', '');
-
-        $linked = new WP_Query(['post_type' => 'product', 'post_status' => 'any', 'meta_key' => '_sgy_product_id', 'fields' => 'ids', 'posts_per_page' => 1]);
-        $linkedCount = (int) $linked->found_posts;
-
-        $imported = new WP_Query(['post_type' => 'product', 'post_status' => 'any', 'meta_key' => '_sgy_source', 'meta_value' => 'surplus', 'fields' => 'ids', 'posts_per_page' => 1]);
-        $importedCount = (int) $imported->found_posts;
-
-        include SGY_CONNECT_DIR . 'views/dashboard.php';
-    }
-
-    public function render_surplus()
-    {
-        $configured = $this->client->is_configured();
-        $currency   = get_woocommerce_currency();
-        include SGY_CONNECT_DIR . 'views/surplus.php';
-    }
-
-    public function render_export()
-    {
-        $count      = SGY_Connect_Exporter::product_count();
-        $exportUrl  = wp_nonce_url(admin_url('admin-post.php?action=' . SGY_Connect_Exporter::ACTION), SGY_Connect_Exporter::ACTION);
-        include SGY_CONNECT_DIR . 'views/export.php';
-    }
-
-    // ---- ajax --------------------------------------------------------------------------------------
-
-    /** Fetch one page of the vendor's Surplus catalogue for the "Import from Surplus" screen. */
-    public function ajax_surplus_fetch()
-    {
-        $this->guard();
-        $page     = max(1, (int) (isset($_POST['page']) ? $_POST['page'] : 1));
-        $search   = isset($_POST['search']) ? sanitize_text_field(wp_unslash($_POST['search'])) : '';
-        $category = isset($_POST['category']) ? (int) $_POST['category'] : 0;
-        $sort     = isset($_POST['sort']) ? sanitize_text_field(wp_unslash($_POST['sort'])) : 'newest';
-
-        $res = ( new SGY_Connect_Catalogue($this->client) )->fetch($page, $search, $category, $sort);
-        if (empty($res['ok'])) {
-            wp_send_json_error(['message' => isset($res['error']) ? $res['error'] : __('Could not load your Surplus products.', 'sgy-connect')]);
+        $view = self::current();
+        if (! current_user_can('manage_woocommerce') || $view === '') {
+            return;
         }
+        $client = new SGY_Connect_Client();
+        $connected = $client->is_configured();
+        if (! $connected && $view !== 'activity') {
+            $view = 'settings';
+        }
+        echo '<div class="wrap sgy">';
+        include SGY_CONNECT_DIR . 'views/header.php';
+        include SGY_CONNECT_DIR . 'views/' . $view . '.php';
+        echo '</div>';
+    }
 
-        $data = $res['data'];
-        if (! empty($data['products']) && is_array($data['products'])) {
-            foreach ($data['products'] as &$p) {
-                $existing = SGY_Connect_Catalogue::find_woo_product_by_surplus_id((int) $p['surplus_product_id']);
-                $p['in_woo'] = (bool) $existing;
-                $p['woo_id'] = (int) $existing;
+    /** What stops the connection, on every screen of the shop's own admin until it is solved. */
+    public function notices()
+    {
+        if (! current_user_can('manage_woocommerce') || ! ( new SGY_Connect_Client() )->is_configured()) {
+            return;
+        }
+        if (SGY_Connect_Connection::is_copy()) {
+            include SGY_CONNECT_DIR . 'views/copy-notice.php';
+
+            return;
+        }
+        $problem = (array) get_option('sgy_connect_problem', []);
+        if (! empty($problem['message'])) {
+            echo '<div class="notice notice-error"><p><strong>' . esc_html__('Surplus-GY is not being kept in step.', 'sgy-connect') . '</strong> ' . esc_html($problem['message'])
+                . ' <a href="' . esc_url(self::url('settings')) . '">' . esc_html__('Open settings', 'sgy-connect') . '</a></p></div>';
+        }
+    }
+
+    // ── requests ──────────────────────────────────────────────────────────────────────────────────
+
+    private static function text($key)
+    {
+        return isset($_POST[$key]) && is_scalar($_POST[$key]) ? trim(sanitize_text_field(wp_unslash($_POST[$key]))) : ''; // the nonce is checked in register()
+    }
+
+    private function ajax_connect()
+    {
+        $secret = self::text('secret');
+        $out = SGY_Connect_Connection::connect(self::text('key'), $secret !== '' ? $secret : (string) get_option('sgy_connect_secret', ''));
+        $out['ok'] ? wp_send_json_success($out) : wp_send_json_error($out);
+    }
+
+    private function ajax_disconnect()
+    {
+        SGY_Connect_Connection::disconnect();
+        wp_send_json_success();
+    }
+
+    private function ajax_reconnect()
+    {
+        $out = SGY_Connect_Connection::connect((string) get_option('sgy_connect_key_id', ''), (string) get_option('sgy_connect_secret', ''));
+        $out['ok'] ? wp_send_json_success($out) : wp_send_json_error($out);
+    }
+
+    private function ajax_copy()
+    {
+        SGY_Connect_Connection::release_copy();
+        wp_send_json_success();
+    }
+
+    private function ajax_moved()
+    {
+        SGY_Connect_Connection::move_here();
+        wp_send_json_success();
+    }
+
+    private function ajax_mappings()
+    {
+        $clean = [];
+        foreach (isset($_POST['mappings']) && is_array($_POST['mappings']) ? wp_unslash($_POST['mappings']) : [] as $slug => $category) {
+            if ((int) $category > 0) {
+                $clean[sanitize_text_field((string) $slug)] = (int) $category;
             }
-            unset($p);
         }
-
-        wp_send_json_success($data);
+        $res = ( new SGY_Connect_Client() )->put('/mappings/categories', ['category_mappings' => $clean ?: (object) []]);
+        SGY_Connect_Schema::flush();
+        if (! $res['ok']) {
+            wp_send_json_error(['message' => SGY_Connect_Connection::explain($res)]);
+        }
+        if (SGY_Connect_Link::totals()['details']) {
+            SGY_Connect_Sync::start_check('night'); // products that were waiting for a category
+        }
+        wp_send_json_success();
     }
 
-    /** Import one Surplus product into Woo (the row is the object returned by ajax_surplus_fetch). */
-    public function ajax_surplus_import()
+    private function ajax_send_start()
     {
-        $this->guard();
-        $row = json_decode(isset($_POST['row']) ? wp_unslash($_POST['row']) : '', true);
+        SGY_Connect_Sender::start();
+        wp_send_json_success(SGY_Connect_Sender::job());
+    }
+
+    private function ajax_send_progress()
+    {
+        wp_send_json_success(SGY_Connect_Sender::progress());
+    }
+
+    private function ajax_send_stop()
+    {
+        SGY_Connect_Sender::stop();
+        wp_send_json_success(SGY_Connect_Sender::job());
+    }
+
+    private function ajax_send_resume()
+    {
+        SGY_Connect_Sender::resume();
+        wp_send_json_success(SGY_Connect_Sender::job());
+    }
+
+    private function ajax_check_all()
+    {
+        SGY_Connect_Stock::collect();
+        SGY_Connect_Sync::start_check('all');
+        wp_send_json_success();
+    }
+
+    private function ajax_fetch()
+    {
+        $res = ( new SGY_Connect_Catalogue(new SGY_Connect_Client()) )->fetch((int) self::text('page'), self::text('search'), (int) self::text('category'), self::text('sort'));
+        if (! $res['ok']) {
+            wp_send_json_error(['message' => SGY_Connect_Connection::explain($res)]);
+        }
+        foreach ($res['data']['products'] as &$row) {
+            $row['here'] = SGY_Connect_Catalogue::find((int) $row['surplus_product_id']);
+            $row['from_here'] = $row['here'] && ! SGY_Connect_Link::from_surplus($row['here']);
+        }
+        unset($row);
+        wp_send_json_success($res['data']);
+    }
+
+    /** The row the seller sees in the list, which their own signed-in browser sends back. */
+    private function ajax_bring_in()
+    {
+        $row = json_decode(isset($_POST['row']) ? (string) wp_unslash($_POST['row']) : '', true);
         if (! is_array($row) || empty($row['surplus_product_id'])) {
-            wp_send_json_error(['message' => __('Invalid product.', 'sgy-connect')]);
+            wp_send_json_error(['message' => __('This product could not be read.', 'sgy-connect')]);
         }
-
-        $catalogue = new SGY_Connect_Catalogue($this->client);
-        $result = $catalogue->import_and_link($row, $catalogue->current_fx_rate());
-        if ($result['result'] === 'error') {
-            wp_send_json_error(['message' => $result['message']]);
-        }
-
-        wp_send_json_success($result);
+        $out = ( new SGY_Connect_Catalogue(new SGY_Connect_Client()) )->bring_in_and_link($row);
+        $out['result'] === 'error' ? wp_send_json_error($out) : wp_send_json_success($out);
     }
 
-    /** Start a background import of the WHOLE Surplus catalogue (handles thousands via Action Scheduler). */
-    public function ajax_bulk_start()
+    private function ajax_all_start()
     {
-        $this->guard();
-        $res = ( new SGY_Connect_Bulk($this->client) )->start_all();
-        if (empty($res['ok'])) {
-            wp_send_json_error(['message' => isset($res['message']) ? $res['message'] : __('Could not start the import.', 'sgy-connect')]);
-        }
-        wp_send_json_success($res);
+        SGY_Connect_Bulk::start();
+        wp_send_json_success(SGY_Connect_Bulk::job());
     }
 
-    /** Poll the background bulk-import progress. */
-    public function ajax_bulk_progress()
+    private function ajax_all_progress()
     {
-        $this->guard();
         wp_send_json_success(SGY_Connect_Bulk::progress());
     }
 
-    /** Cancel an in-flight background bulk import. */
-    public function ajax_bulk_cancel()
+    private function ajax_all_stop()
     {
-        $this->guard();
-        SGY_Connect_Bulk::cancel();
-        wp_send_json_success(['status' => 'cancelled']);
-    }
-
-    private function guard()
-    {
-        if (! current_user_can('manage_woocommerce') || ! check_ajax_referer('sgy_connect', 'nonce', false)) {
-            wp_send_json_error(['message' => __('Not allowed.', 'sgy-connect')], 403);
-        }
-    }
-
-    /** Ping the API with the saved key so the vendor can confirm the connection before anything else. */
-    public function ajax_health()
-    {
-        $this->guard();
-        $client = new SGY_Connect_Client(); // re-read the just-saved options
-        $res = $client->get('/ping');
-        if ($res['ok']) {
-            // On a successful connection, register this store's inbound callback for Surplus->store events
-            // (approval + two-way stock). Generate + store a per-store webhook secret once.
-            $webhookError = $this->ensure_webhook_registered($client);
-            wp_send_json_success([
-                'environment' => isset($res['data']['environment']) ? $res['data']['environment'] : $client->environment(),
-                'vendor_id'   => isset($res['data']['vendor_id']) ? $res['data']['vendor_id'] : null,
-                // The connection itself is genuinely up, so this stays a success; the callback is
-                // reported alongside it rather than folded into it, because the two can differ and
-                // the vendor needs to know which half worked.
-                'webhook_ok'  => $webhookError === '',
-                'message'     => $webhookError === ''
-                    ? __('Connected to Surplus GY.', 'sgy-connect')
-                    : sprintf(
-                        /* translators: %s: the reason Surplus refused the callback URL. */
-                        __('Connected to Surplus GY, but it could not register this site for updates (%s). Products will still upload, but Surplus cannot tell this store about approvals or about stock it has already sold, so the shop can oversell. This usually means the site is not reachable from the internet on a normal https address.', 'sgy-connect'),
-                        esc_html($webhookError)
-                    ),
-            ]);
-        }
-        wp_send_json_error(['message' => sprintf(__('Could not connect (%s). Check the key and secret.', 'sgy-connect'), esc_html($res['error']))]);
-    }
-
-    /**
-     * Register (or refresh) the inbound webhook callback so Surplus can push events to this store.
-     *
-     * Returns the registration error, or '' when Surplus accepted the callback.
-     *
-     * ⚠️ The implementation moved to SGY_Connect_Webhook::ensure_registered() so `wp sgy connect` can
-     * perform the SAME registration. It used to live here as a private method, which meant the only
-     * way to connect a store was a human pressing Test connection in wp-admin. Kept as a thin
-     * delegation rather than replaced at the call site, because the reasoning about what a refused
-     * callback means to a vendor belongs with the screen that reports it.
-     *
-     * ⚠️ Nothing here retries: this only runs when somebody presses Test connection, or now when
-     * somebody runs the CLI command.
-     */
-    private function ensure_webhook_registered(SGY_Connect_Client $client)
-    {
-        return SGY_Connect_Webhook::ensure_registered($client);
-    }
-
-    /**
-     * True only when Surplus has confirmed it will POST events to this store.
-     *
-     * Deliberately NOT "a webhook secret exists": see ensure_webhook_registered(). A store that has
-     * never pressed Test connection is also not ready, which is why the absent option counts as no.
-     */
-    public static function webhook_is_registered()
-    {
-        return get_option('sgy_connect_webhook_registered') === 'yes';
-    }
-
-    /** Import a page of products (the wizard calls this repeatedly with offset/limit). */
-    public function ajax_import()
-    {
-        $this->guard();
-        $offset = isset($_POST['offset']) ? max(0, (int) $_POST['offset']) : 0;
-        $limit  = isset($_POST['limit']) ? min(50, max(1, (int) $_POST['limit'])) : 20;
-
-        $result = ( new SGY_Connect_Importer($this->client) )->import_batch($offset, $limit);
-        wp_send_json_success($result);
-    }
-
-    public function ajax_save_mappings()
-    {
-        $this->guard();
-        $mappings = isset($_POST['mappings']) && is_array($_POST['mappings']) ? wp_unslash($_POST['mappings']) : [];
-        $clean = [];
-        foreach ($mappings as $source => $categoryId) {
-            $source = sanitize_text_field((string) $source);
-            if ($source !== '' && (int) $categoryId > 0) {
-                $clean[$source] = (int) $categoryId;
-            }
-        }
-        $res = $this->client->put('/mappings/categories', ['category_mappings' => $clean]);
-        SGY_Connect_Schema::flush();
-        if ($res['ok']) {
-            wp_send_json_success($res['data']);
-        }
-        wp_send_json_error(['message' => esc_html($res['error'])]);
-    }
-
-    public function ajax_force_sync()
-    {
-        $this->guard();
-        $res = $this->client->post('/sync/force', []);
-        if ($res['ok']) {
-            wp_send_json_success($res['data']);
-        }
-        wp_send_json_error(['message' => esc_html($res['error'])]);
+        SGY_Connect_Bulk::stop();
+        wp_send_json_success(SGY_Connect_Bulk::job());
     }
 }

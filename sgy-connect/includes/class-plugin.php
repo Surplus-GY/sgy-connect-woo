@@ -1,8 +1,5 @@
 <?php
-/**
- * Plugin bootstrap + lifecycle. Wires the admin UI, the product editor tab, the sync hooks, the webhook
- * receiver and the update checker, and owns the custom log table.
- */
+/** Starts the plugin's parts, and keeps its two tables and its repeating jobs in place. */
 
 if (! defined('ABSPATH')) {
     exit;
@@ -11,83 +8,85 @@ if (! defined('ABSPATH')) {
 class SGY_Connect_Plugin
 {
     const LOG_TABLE = 'sgy_connect_logs';
+    const LOG_DAYS = 30;
+    const NIGHT_HOOK = 'sgy_connect_night';
 
-    /** Daily housekeeping: prunes the sync log and expired webhook replay records. */
-    const DAILY_HOOK = 'sgy_connect_daily_maintenance';
+    /** Raised when a table changes, because an update does not run the activation hook. */
+    const DB_VERSION = '2';
 
-    /**
-     * Sync log rows are kept for 30 days. The log screen shows only the newest rows, and a vendor
-     * chasing a problem does so within days; a month covers a late complaint and a monthly stock
-     * check, and bounds the table to roughly a month of activity instead of letting it grow for ever.
-     * Surplus keeps its own copy of every event under the same correlation id.
-     */
-    const LOG_RETENTION_DAYS = 30;
-
-    /** @var SGY_Connect_Plugin */
-    private static $instance;
-
-    /** @var SGY_Connect_Client */
-    public $client;
-
-    public static function instance()
+    public static function boot()
     {
-        if (! self::$instance) {
-            self::$instance = new self();
+        if (get_option('sgy_connect_db') !== self::DB_VERSION) {
+            self::install();
         }
 
-        return self::$instance;
-    }
-
-    public function boot()
-    {
-        $this->client = new SGY_Connect_Client();
-
-        // Admin surfaces (dashboard, connect, import both ways, export, logs + the product fields).
+        SGY_Connect_Sync::register();
+        SGY_Connect_Stock::register();
+        SGY_Connect_Sender::register();
+        SGY_Connect_Bulk::register();
+        SGY_Connect_Webhook::register();
+        ( new SGY_Connect_Catalog_Endpoint() )->register();
+        ( new SGY_Connect_Updater() )->register();
         if (is_admin()) {
-            ( new SGY_Connect_Admin($this->client) )->register();
-            ( new SGY_Connect_Product_Tab($this->client) )->register();
+            ( new SGY_Connect_Admin() )->register();
+            ( new SGY_Connect_Product_Tab() )->register();
             ( new SGY_Connect_Exporter() )->register();
         }
-
-        // Instant sync, the inbound webhook receiver, and the background bulk import all run on both admin
-        // and non-admin requests (the bulk worker fires via WP-Cron / Action Scheduler, not the browser).
-        ( new SGY_Connect_Sync($this->client) )->register();
-        ( new SGY_Connect_Webhook() )->register();
-        ( new SGY_Connect_Bulk($this->client) )->register();
-
-        // The catalogue endpoint Surplus calls to pull this store's products (reverse import). REST route,
-        // so it must register on every request, not just admin.
-        ( new SGY_Connect_Catalog_Endpoint($this->client) )->register();
-
-        // Self-updates from GitHub Releases (tag vX.Y.Z -> update offered in every vendor's WP admin).
-        ( new SGY_Connect_Updater() )->register();
-
         if (defined('WP_CLI') && WP_CLI) {
             WP_CLI::add_command('sgy', 'SGY_Connect_CLI');
         }
 
-        // Scheduled here rather than only on activation, because an update through the updater does
-        // not run the activation hook: a store that updates from 0.6.2 gets the schedule on next load.
-        add_action(self::DAILY_HOOK, [__CLASS__, 'daily_maintenance']);
-        if (! wp_next_scheduled(self::DAILY_HOOK)) {
-            wp_schedule_event(time() + HOUR_IN_SECONDS, 'daily', self::DAILY_HOOK);
+        add_action('init', [__CLASS__, 'schedule'], 20, 0);
+        add_action(self::NIGHT_HOOK, [__CLASS__, 'night']);
+        add_filter('woocommerce_duplicate_product_exclude_meta', [__CLASS__, 'not_copied']);
+    }
+
+    /** The jobs that repeat, looked at once an hour in case something removed them. */
+    public static function schedule($now = false)
+    {
+        if (! $now && get_transient('sgy_connect_scheduled')) {
+            return;
+        }
+        if (! function_exists('as_has_scheduled_action') || ! ( new SGY_Connect_Client() )->is_configured()) {
+            return;
+        }
+        set_transient('sgy_connect_scheduled', 1, HOUR_IN_SECONDS);
+        if (! as_has_scheduled_action(SGY_Connect_Stock::POLL_HOOK, [], SGY_Connect_Sync::GROUP)) {
+            as_schedule_recurring_action(time() + 60, SGY_Connect_Stock::POLL_EVERY, SGY_Connect_Stock::POLL_HOOK, [], SGY_Connect_Sync::GROUP);
+        }
+        if (! as_has_scheduled_action(self::NIGHT_HOOK, [], SGY_Connect_Sync::GROUP)) {
+            // Between one and four in the morning in Guyana, at a minute of each shop's own, so they do not all come at once.
+            as_schedule_recurring_action(strtotime('tomorrow 05:00 UTC') + crc32(SGY_Connect_Connection::site()) % (3 * HOUR_IN_SECONDS), DAY_IN_SECONDS, self::NIGHT_HOOK, [], SGY_Connect_Sync::GROUP);
         }
     }
 
-    /** Delete sync log rows past the retention period, in batches so no single query holds a long lock. */
-    public static function daily_maintenance()
+    public static function unschedule()
+    {
+        delete_transient('sgy_connect_scheduled');
+        if (function_exists('as_unschedule_all_actions')) {
+            as_unschedule_all_actions('', [], SGY_Connect_Sync::GROUP);
+        }
+    }
+
+    public static function night()
     {
         global $wpdb;
-        $table = self::log_table();
-        $cutoff = gmdate('Y-m-d H:i:s', time() - self::LOG_RETENTION_DAYS * DAY_IN_SECONDS);
-        for ($i = 0; $i < 50; $i++) {
-            $deleted = $wpdb->query($wpdb->prepare("DELETE FROM {$table} WHERE created_at < %s ORDER BY id LIMIT 5000", $cutoff));
-            if (! $deleted) {
-                break;
-            }
-        }
-
+        $wpdb->query($wpdb->prepare('DELETE FROM ' . self::log_table() . ' WHERE created_at < %s LIMIT 50000', gmdate('Y-m-d H:i:s', time() - self::LOG_DAYS * DAY_IN_SECONDS)));
         SGY_Connect_Claim::prune(SGY_Connect_Webhook::SEEN_PREFIX, time() - 2 * SGY_Connect_Webhook::WINDOW);
+        SGY_Connect_Claim::prune(SGY_Connect_Sync::LOCK, time() - HOUR_IN_SECONDS);
+        SGY_Connect_Stock::prune();
+        if (SGY_Connect_Connection::ready()) {
+            if (! SGY_Connect_Connection::is_direct()) {
+                SGY_Connect_Connection::register_callback(new SGY_Connect_Client()); // it may be reachable by now
+            }
+            SGY_Connect_Sync::start_check('night');
+        }
+    }
+
+    /** "Duplicate" in WooCommerce makes a new product, which has no listing yet. */
+    public static function not_copied($meta)
+    {
+        return array_merge((array) $meta, array_map(function ($key) { return '_sgy_' . $key; }, SGY_Connect_Link::LISTING));
     }
 
     public static function log_table()
@@ -97,16 +96,12 @@ class SGY_Connect_Plugin
         return $wpdb->prefix . self::LOG_TABLE;
     }
 
-    public static function on_activate()
+    public static function install()
     {
         global $wpdb;
         require_once ABSPATH . 'wp-admin/includes/upgrade.php';
-
-        $table = self::log_table();
         $charset = $wpdb->get_charset_collate();
-        // A local mirror of the marketplace store_sync_logs, keyed by the same ULID correlation id so a
-        // vendor can trace a failing product from here straight to the Surplus admin log.
-        dbDelta("CREATE TABLE {$table} (
+        dbDelta('CREATE TABLE ' . self::log_table() . " (
             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
             created_at DATETIME NOT NULL,
             direction VARCHAR(10) NOT NULL,
@@ -115,18 +110,27 @@ class SGY_Connect_Plugin
             result VARCHAR(20) NOT NULL,
             message TEXT NULL,
             context TEXT NULL,
-            PRIMARY KEY (id),
+            PRIMARY KEY  (id),
             KEY correlation_id (correlation_id),
             KEY created_at (created_at)
         ) {$charset};");
+        dbDelta('CREATE TABLE ' . SGY_Connect_Stock::table() . " (
+            uid VARCHAR(26) NOT NULL,
+            product_id BIGINT UNSIGNED NOT NULL,
+            quantity INT NOT NULL,
+            applied_at DATETIME NOT NULL,
+            PRIMARY KEY  (uid),
+            KEY product_id (product_id, applied_at)
+        ) {$charset};");
+        // Connected by a version that did not keep the address.
+        if ((string) get_option('sgy_connect_key_id', '') !== '' && (string) get_option('sgy_connect_site', '') === '') {
+            SGY_Connect_Connection::keep_site();
+        }
+        update_option('sgy_connect_db', self::DB_VERSION, true);
     }
 
     public static function on_deactivate()
     {
-        // Cancel any queued Action Scheduler sync jobs so a deactivated plugin stops pushing.
-        if (function_exists('as_unschedule_all_actions')) {
-            as_unschedule_all_actions('', [], 'sgy-connect');
-        }
-        wp_clear_scheduled_hook(self::DAILY_HOOK);
+        self::unschedule();
     }
 }

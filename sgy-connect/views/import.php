@@ -1,57 +1,34 @@
 <?php
-/** Import screen: category mapping (from /schema) + the batch import wizard. */
-if (! defined('ABSPATH')) {
-    exit;
-}
-$fields = $schema && isset($schema['fields']) ? $schema['fields'] : [];
-$categories = $schema && isset($schema['categories']) ? $schema['categories'] : [];
-$savedMappings = $schema && isset($schema['category_mappings']) ? (array) $schema['category_mappings'] : [];
-
-// The store's own product categories, to map onto Surplus categories.
-$wooCats = get_terms(['taxonomy' => 'product_cat', 'hide_empty' => false]);
+/** What the seller sells on Surplus-GY, to bring into this shop. The list is drawn by admin.js. */
+defined('ABSPATH') || exit;
 ?>
-<div class="wrap sgy-connect">
-    <?php include SGY_CONNECT_DIR . "views/header.php"; ?>
-    <h1><?php esc_html_e('Import products to Surplus GY', 'sgy-connect'); ?></h1>
-
-    <?php if (! $schema) : ?>
-        <div class="notice notice-error"><p><?php esc_html_e('Cannot reach Surplus GY. Check your connection on the Connect screen.', 'sgy-connect'); ?></p></div>
-        <?php return; ?>
-    <?php endif; ?>
-
-    <h2><?php esc_html_e('1. Map your categories', 'sgy-connect'); ?></h2>
-    <p class="description"><?php esc_html_e('Match each of your store categories to a Surplus GY category. This is remembered for future imports and syncs.', 'sgy-connect'); ?></p>
-    <table class="widefat striped" style="max-width:820px">
-        <thead><tr><th><?php esc_html_e('Your category', 'sgy-connect'); ?></th><th><?php esc_html_e('Surplus GY category', 'sgy-connect'); ?></th></tr></thead>
-        <tbody>
-        <?php if (! is_wp_error($wooCats)) : foreach ($wooCats as $cat) : ?>
-            <tr>
-                <td><?php echo esc_html($cat->name); ?></td>
-                <td>
-                    <select class="sgy-cat-map" data-source="<?php echo esc_attr($cat->slug); ?>">
-                        <option value=""><?php esc_html_e('— not mapped —', 'sgy-connect'); ?></option>
-                        <?php foreach ($categories as $sc) : ?>
-                            <option value="<?php echo esc_attr($sc['id']); ?>" <?php selected(isset($savedMappings[$cat->slug]) ? (int) $savedMappings[$cat->slug] : 0, (int) $sc['id']); ?>>
-                                <?php echo esc_html($sc['title']); ?>
-                            </option>
-                        <?php endforeach; ?>
-                    </select>
-                </td>
-            </tr>
-        <?php endforeach; endif; ?>
-        </tbody>
-    </table>
-    <p><button type="button" class="button" id="sgy-save-mappings"><?php esc_html_e('Save mappings', 'sgy-connect'); ?></button> <span id="sgy-mappings-result"></span></p>
-
-    <hr>
-    <h2><?php esc_html_e('2. Import your products', 'sgy-connect'); ?></h2>
-    <p class="description"><?php esc_html_e('Products import as unapproved drafts on Surplus GY. Anything still missing a required Surplus field appears on that product’s “Surplus GY” tab; fill it and it updates on Surplus automatically.', 'sgy-connect'); ?></p>
+<section class="sgy-card" id="sgy-import" data-job="<?php echo esc_attr(wp_json_encode(SGY_Connect_Bulk::job())); ?>">
+    <h2><?php esc_html_e('Bring in what you sell on Surplus-GY', 'sgy-connect'); ?></h2>
+    <p><?php esc_html_e('A product with the same stock code as one in your shop is matched to it, not added twice.', 'sgy-connect'); ?></p>
     <p>
-        <button type="button" class="button button-primary" id="sgy-import-btn"><?php esc_html_e('Start import', 'sgy-connect'); ?></button>
-        <span id="sgy-import-status"></span>
+        <button type="button" class="button button-primary" id="sgy-all-start"><?php esc_html_e('Bring in everything', 'sgy-connect'); ?></button>
+        <button type="button" class="button" id="sgy-chosen" disabled><?php esc_html_e('Bring in the chosen ones', 'sgy-connect'); ?></button>
+        <button type="button" class="button" id="sgy-all-stop" hidden><?php esc_html_e('Stop', 'sgy-connect'); ?></button>
     </p>
-    <div id="sgy-import-progress" style="display:none;max-width:820px">
-        <div class="sgy-progress"><div class="sgy-progress-bar" id="sgy-progress-bar"></div></div>
-        <div id="sgy-import-summary" class="sgy-summary"></div>
-    </div>
-</div>
+    <div class="sgy-progress" hidden><progress max="1" value="0"></progress></div>
+    <p class="sgy-said" role="status"></p>
+    <ul class="sgy-list" id="sgy-notes"></ul>
+</section>
+
+<form class="sgy-filters" id="sgy-filters">
+    <label class="screen-reader-text" for="sgy-search"><?php esc_html_e('Search', 'sgy-connect'); ?></label>
+    <input type="search" id="sgy-search" name="search" placeholder="<?php esc_attr_e('Search by name or stock code', 'sgy-connect'); ?>">
+    <label class="screen-reader-text" for="sgy-category"><?php esc_html_e('Category', 'sgy-connect'); ?></label>
+    <select id="sgy-category" name="category"><option value="0"><?php esc_html_e('All categories', 'sgy-connect'); ?></option></select>
+    <label class="screen-reader-text" for="sgy-sort"><?php esc_html_e('Order', 'sgy-connect'); ?></label>
+    <select id="sgy-sort" name="sort">
+        <option value="newest"><?php esc_html_e('Newest first', 'sgy-connect'); ?></option>
+        <option value="title_asc"><?php esc_html_e('Name, A to Z', 'sgy-connect'); ?></option>
+        <option value="price_asc"><?php esc_html_e('Lowest price first', 'sgy-connect'); ?></option>
+        <option value="price_desc"><?php esc_html_e('Highest price first', 'sgy-connect'); ?></option>
+        <option value="stock_desc"><?php esc_html_e('Most in stock', 'sgy-connect'); ?></option>
+    </select>
+    <button type="submit" class="button"><?php esc_html_e('Search', 'sgy-connect'); ?></button>
+</form>
+<div class="sgy-grid" id="sgy-grid" aria-live="polite" aria-busy="true"></div>
+<nav class="sgy-pager" id="sgy-pager" aria-label="<?php esc_attr_e('Pages', 'sgy-connect'); ?>"></nav>

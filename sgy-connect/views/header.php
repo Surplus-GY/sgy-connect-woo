@@ -1,27 +1,20 @@
 <?php
-/**
- * Branded header bar shown at the top of every Surplus GY Connect admin page. Uses the real Surplus GY
- * brand logo (the running man wordmark, bundled as assets/surplus-logo.png). $env (optional) shows the
- * environment badge.
- *
- * @package SGY_Connect
- */
-
+/** The top of every Surplus-GY screen. $view, $connected and $client come from SGY_Connect_Admin::render(). */
 defined('ABSPATH') || exit;
-
-$sgyEnv = isset($env) ? $env : '';
+$tabs = ['overview' => __('Overview', 'sgy-connect'), 'send' => __('Send', 'sgy-connect'), 'import' => __('Bring in', 'sgy-connect'), 'settings' => __('Settings', 'sgy-connect'), 'activity' => __('Activity', 'sgy-connect')];
 ?>
-<div class="sgy-topbar">
-    <div class="sgy-brand">
-        <img class="sgy-logo-img"
-             src="<?php echo esc_url(SGY_CONNECT_URL . 'assets/surplus-logo.png'); ?>"
-             alt="<?php esc_attr_e('Surplus GY', 'sgy-connect'); ?>" width="200" height="50">
-        <span class="sgy-logo-divider" aria-hidden="true"></span>
-        <span class="sgy-logo-tag"><?php esc_html_e('Connect', 'sgy-connect'); ?></span>
-    </div>
-    <?php if ($sgyEnv === 'live') : ?>
-        <span class="sgy-badge sgy-badge-live"><?php esc_html_e('Live', 'sgy-connect'); ?></span>
-    <?php elseif ($sgyEnv === 'staging') : ?>
-        <span class="sgy-badge sgy-badge-staging"><?php esc_html_e('Test', 'sgy-connect'); ?></span>
+<h1 class="screen-reader-text"><?php echo esc_html__('Surplus-GY Connect', 'sgy-connect') . ': ' . esc_html($tabs[$view]); ?></h1>
+<header class="sgy-top">
+    <img src="<?php echo esc_url(SGY_CONNECT_URL . 'assets/surplus-logo.png'); ?>" alt="Surplus-GY" height="34">
+    <?php if ($connected) : ?>
+        <nav aria-label="<?php esc_attr_e('Surplus-GY screens', 'sgy-connect'); ?>">
+            <?php foreach ($tabs as $name => $label) : ?>
+                <a href="<?php echo esc_url(SGY_Connect_Admin::url($name)); ?>"<?php echo $name === $view ? ' aria-current="page"' : ''; ?>><?php echo esc_html($label); ?></a>
+            <?php endforeach; ?>
+        </nav>
+        <?php if ($client->environment() === 'staging') : ?>
+            <span class="sgy-tag sgy-warn"><?php esc_html_e('Test account', 'sgy-connect'); ?></span>
+        <?php endif; ?>
     <?php endif; ?>
-</div>
+</header>
+<hr class="wp-header-end">
