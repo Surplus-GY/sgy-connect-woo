@@ -172,6 +172,9 @@ class SGY_Connect_Payload
         }
 
         $withOptions = in_array('options', $names, true);
+        if ($withOptions && ! in_array('price', $names, true)) {
+            $row['price_unchanged'] = true; // there for an option that is new over there
+        }
         $row['variations'] = [];
         $row['variations_complete'] = $built['complete'];
         foreach ($built['rows'] as $key => $r) {
@@ -205,7 +208,7 @@ class SGY_Connect_Payload
     {
         $row = self::row($product, $parts, array_keys($parts));
         $row['match_existing'] = true; // a listing with the same stock code is this product, not a second one
-        $row += array_filter(['listing' => (int) SGY_Connect_Link::get($product->get_id(), 'was')]);
+        $row += array_filter(['listing' => SGY_Connect_Link::was($product->get_id())]);
         if (SGY_Connect_Variations::is_variable($product)) {
             $row['is_variable'] = true;
         }

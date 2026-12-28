@@ -130,6 +130,12 @@ class SGY_Connect_Catalogue
 
             return $say('updated', $id, (string) SGY_Connect_Link::get($id, 'error'));
         }
+        $lost = self::find($surplusId, '_sgy_was');
+        if ($lost && get_post_status($lost) !== 'trash') {
+            SGY_Connect_Sender::find_again($lost);
+
+            return $say(SGY_Connect_Link::surplus_id($lost) ? 'updated' : 'error', $lost, (string) SGY_Connect_Link::get($lost, 'error'));
+        }
         $withOptions = self::has_options($row);
 
         // The shop sells this already under the same stock code: the two are tied together and neither is rewritten.
@@ -463,15 +469,15 @@ class SGY_Connect_Catalogue
     }
 
     /** The shop's product for a Surplus-GY listing, one in the bin included. */
-    public static function find($surplusId)
+    public static function find($surplusId, $key = '_sgy_product_id')
     {
         global $wpdb;
         $ids = $wpdb->get_col($wpdb->prepare(
-            "SELECT p.ID FROM {$wpdb->posts} p JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_sgy_product_id' AND m.meta_value = %s WHERE p.post_type = 'product' ORDER BY (p.post_status = 'trash'), p.ID",
-            (string) (int) $surplusId
+            "SELECT p.ID FROM {$wpdb->posts} p JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = %s AND m.meta_value = %s WHERE p.post_type = 'product' ORDER BY (p.post_status = 'trash'), p.ID",
+            $key, (string) (int) $surplusId
         ));
         foreach ($ids as $id) {
-            if (SGY_Connect_Link::surplus_id((int) $id)) {
+            if ($key === '_sgy_was' ? SGY_Connect_Link::was((int) $id) : SGY_Connect_Link::surplus_id((int) $id)) {
                 return (int) $id;
             }
         }

@@ -85,9 +85,17 @@ class SGY_Connect_Link
     /** Surplus-GY does not know this link: another key made it. The number stays, so that the listing is found again and not made twice. */
     public static function lose($productId)
     {
-        $was = (int) self::get($productId, 'product_id');
+        $keep = ['was' => (int) self::get($productId, 'product_id'), 'linked_id' => (int) $productId, 'source' => self::get($productId, 'source'), 'matched' => self::get($productId, 'matched')];
         self::forget($productId);
-        self::set($productId, 'was', $was);
+        foreach (array_filter($keep) as $key => $value) {
+            self::set($productId, $key, $value);
+        }
+    }
+
+    /** The number of the listing a product had under an earlier key, or 0. A copy made by another plugin has none. */
+    public static function was($productId)
+    {
+        return (int) self::get($productId, 'linked_id') === (int) $productId ? (int) self::get($productId, 'was') : 0;
     }
 
     /** The product is no longer tied to a listing. The seller's answers stay. */

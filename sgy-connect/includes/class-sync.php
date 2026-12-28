@@ -179,6 +179,23 @@ class SGY_Connect_Sync
         }
     }
 
+    /** The answers of a whole group take time to write, pictures included. @param array<int, int> $held product => since when @return array<int, int> those still ours */
+    private static function hold_on(array $held)
+    {
+        $now = time();
+
+        return array_map(function () use ($now) { return $now; }, array_filter($held, function ($since, $id) use ($now) {
+            return SGY_Connect_Claim::renew(self::LOCK . $id, $since, $now);
+        }, ARRAY_FILTER_USE_BOTH));
+    }
+
+    private static function let_go(array $held)
+    {
+        foreach (array_keys(self::hold_on($held)) as $id) {
+            SGY_Connect_Claim::release(self::LOCK . $id);
+        }
+    }
+
     /** Two workers may not send the same product at once: the older count could arrive last. A sale of an option that is being added waits for it too. */
     private static function take($productId)
     {
@@ -379,7 +396,7 @@ class SGY_Connect_Sync
             $held = [];
             foreach (array_filter(array_keys($group), ['SGY_Connect_Link', 'from_surplus']) as $id) {
                 if (self::take($id)) {
-                    $held[] = self::LOCK . $id;
+                    $held[$id] = SGY_Connect_Claim::value(self::LOCK . $id);
                 } else {
                     unset($group[$id]);
                     self::queue($id, 60);
@@ -393,7 +410,7 @@ class SGY_Connect_Sync
             $res = $client->post('/products/sync', ['products' => array_values(array_map(function ($b) { return $b['row']; }, $group))]);
             SGY_Connect_Connection::note($res);
             if (! $res['ok']) {
-                array_map(['SGY_Connect_Claim', 'release'], $held);
+                self::let_go($held);
                 foreach (array_keys($group) as $id) {
                     self::queue($id, 600); // each on its own, so one of them cannot hold up the others
                 }
@@ -402,6 +419,12 @@ class SGY_Connect_Sync
             foreach ((array) $res['data']['results'] as $answer) {
                 $id = (int) $answer['external_id'];
                 if (! isset($group[$id])) {
+                    continue;
+                }
+                $held = self::hold_on($held);
+                if (SGY_Connect_Link::from_surplus($id) && ! isset($held[$id])) {
+                    self::queue($id, 60); // somebody else has it by now, so this answer is old
+
                     continue;
                 }
                 if ($answer['result'] === 'unknown') {
@@ -416,7 +439,7 @@ class SGY_Connect_Sync
                     }
                 }
             }
-            array_map(['SGY_Connect_Claim', 'release'], $held);
+            self::let_go($held);
         }
 
         $state = (array) get_option('sgy_connect_check', []);
