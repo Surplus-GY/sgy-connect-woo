@@ -1,28 +1,29 @@
 <?php
 /**
- * Plugin Name:       Surplus GY Connect
- * Plugin URI:        https://github.com/Surplus-GY/sgy-connect-woo
- * Description:       Import your WooCommerce products into Surplus GY and keep price, stock and visibility in sync. Shows exactly which Surplus fields are still outstanding, right in your product editor.
- * Version:           0.6.4
- * Requires at least: 6.0
- * Requires PHP:      7.4
- * Author:            Surplus GY
- * Author URI:        https://surplusgy.com
- * License:           GPL-2.0-or-later
- * Text Domain:       sgy-connect
- * WC requires at least: 6.0
+ * Plugin Name:          Surplus-GY Connect
+ * Plugin URI:           https://surplusgy.com/woocommerce
+ * Description:          Sell your WooCommerce products on Surplus-GY, the Guyana marketplace, and keep price, details and stock in step on both sides.
+ * Version:              0.7.0
+ * Requires at least:    6.2
+ * Requires PHP:         7.4
+ * Requires Plugins:     woocommerce
+ * Author:               Surplus-GY
+ * Author URI:           https://surplusgy.com
+ * License:              GPL-2.0-or-later
+ * License URI:          https://www.gnu.org/licenses/gpl-2.0.html
+ * Text Domain:          sgy-connect
+ * WC requires at least: 7.0
+ * WC tested up to:      11.4
  *
- * The plugin is a thin client of the Surplus GY Vendor Connect API (STORE_CONNECT_BLUEPRINT.md). The key
- * prefix chooses the environment (sgy_test_ -> staging, sgy_live_ -> prod), so ONE build serves both. All
- * server rules (required fields, construction locks, currency conversion, approval) live on Surplus and are
- * surfaced here via GET /schema, so this plugin never hardcodes them.
+ * One build serves live and test: the start of the key says which Surplus-GY it talks to. What a listing needs is asked of
+ * Surplus-GY and not written down here.
  */
 
 if (! defined('ABSPATH')) {
     exit; // no direct access
 }
 
-define('SGY_CONNECT_VERSION', '0.6.4');
+define('SGY_CONNECT_VERSION', '0.7.0');
 define('SGY_CONNECT_FILE', __FILE__);
 define('SGY_CONNECT_DIR', plugin_dir_path(__FILE__));
 define('SGY_CONNECT_URL', plugin_dir_url(__FILE__));
@@ -48,22 +49,23 @@ add_action('plugins_loaded', function () {
     if (! class_exists('WooCommerce')) {
         add_action('admin_notices', function () {
             echo '<div class="notice notice-error"><p>' .
-                esc_html__('Surplus GY Connect needs WooCommerce to be installed and active.', 'sgy-connect') .
+                esc_html__('Surplus-GY Connect needs WooCommerce to be installed and active.', 'sgy-connect') .
                 '</p></div>';
         });
 
         return;
     }
 
-    SGY_Connect_Plugin::instance()->boot();
+    SGY_Connect_Plugin::boot();
 });
 
 // Declare HPOS (custom order tables) compatibility so the plugin never blocks a modern Woo store.
 add_action('before_woocommerce_init', function () {
     if (class_exists(\Automattic\WooCommerce\Utilities\FeaturesUtil::class)) {
         \Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility('custom_order_tables', SGY_CONNECT_FILE, true);
+        \Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility('cart_checkout_blocks', SGY_CONNECT_FILE, true);
     }
 });
 
-register_activation_hook(__FILE__, ['SGY_Connect_Plugin', 'on_activate']);
+register_activation_hook(__FILE__, ['SGY_Connect_Plugin', 'install']);
 register_deactivation_hook(__FILE__, ['SGY_Connect_Plugin', 'on_deactivate']);

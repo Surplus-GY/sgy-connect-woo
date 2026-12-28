@@ -1,6 +1,6 @@
 <?php
 /**
- * Surplus GY Vendor Connect API client. Signs every request exactly the way the server verifies it
+ * Surplus-GY Vendor Connect API client. Signs every request exactly the way the server verifies it
  * (STORE_CONNECT_BLUEPRINT.md §5 / the server's ConnectApiAuth middleware): HMAC-SHA256 over
  * "timestamp\nMETHOD\npath?query\nrawBody" with the store secret, plus X-SGY-Timestamp and, on mutating
  * calls, a caller-supplied X-SGY-Idempotency key. The base URL is derived from the key prefix, so the key
@@ -20,9 +20,15 @@ class SGY_Connect_Client
     private $keyId;
     /** @var string */
     private $secret;
+    /** @var string */
+    private $base;
 
-    public function __construct($keyId = null, $secret = null)
+    /** Seconds to wait for an answer. A send of new products takes longer: Surplus-GY fetches their pictures. */
+    public $timeout = 30;
+
+    public function __construct($keyId = null, $secret = null, $base = null)
     {
+        $this->base   = $base !== null ? $base : (string) get_option('sgy_connect_base_override', '');
         $this->keyId  = $keyId !== null ? $keyId : (string) get_option('sgy_connect_key_id', '');
         $this->secret = $secret !== null ? $secret : (string) get_option('sgy_connect_secret', '');
     }
@@ -83,9 +89,8 @@ class SGY_Connect_Client
         // A live key talks to production; anything else (test key) to staging. An explicit override is
         // honoured for local development against a custom host, and for a live key only on Surplus's
         // own domains (base_allowed).
-        $override = (string) get_option('sgy_connect_base_override', '');
-        if ($override !== '') {
-            return self::base_allowed($override, $this->environment()) ? rtrim($override, '/') : '';
+        if ($this->base !== '') {
+            return self::base_allowed($this->base, $this->environment()) ? rtrim($this->base, '/') : '';
         }
 
         return $this->environment() === 'live' ? self::PROD_BASE : self::STAGING_BASE;
@@ -144,6 +149,7 @@ class SGY_Connect_Client
             'X-SGY-Timestamp' => $timestamp,
             'X-SGY-Signature' => $signature,
             'Accept'          => 'application/json',
+            'User-Agent'      => 'SGY-Connect/' . SGY_CONNECT_VERSION . ' WooCommerce/' . (defined('WC_VERSION') ? WC_VERSION : '?'),
         ];
         if (in_array(strtoupper($method), ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
             $headers['Content-Type'] = 'application/json';
@@ -162,7 +168,7 @@ class SGY_Connect_Client
         $args = [
             'method'      => strtoupper($method),
             'headers'     => $headers,
-            'timeout'     => 30,
+            'timeout'     => $this->timeout,
             'redirection' => 0,
             'body'        => $rawBody !== '' ? $rawBody : null,
         ];

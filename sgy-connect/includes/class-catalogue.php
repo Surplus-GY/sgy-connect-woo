@@ -1,19 +1,27 @@
 <?php
-
 /**
- * Surplus -> WooCommerce direction. Fetches the vendor's Surplus catalogue (GET /catalogue) and
- * creates/updates WooCommerce products from it: prices converted from GYD into the store currency,
- * categories auto-created from the exact Surplus names and mapped, images sideloaded, Surplus-owned
- * fields written to the _sgy_* postmeta. Reused by both the "Import from Surplus" screen and the
- * instant product.created/updated webhook, so a browse-import and a live sync build identical products.
+ * Products that begin on Surplus-GY: bringing them into this shop, and following their changes afterwards.
  *
- * @package SGY_Connect
+ * Only what changed on Surplus-GY since the last time is written, so the seller's own work on the shop's copy stays.
+ * The count is set once, when the product is made. After that it moves by change (SGY_Connect_Stock).
  */
 
 defined('ABSPATH') || exit;
 
 class SGY_Connect_Catalogue
 {
+    /** Parts of a Surplus-GY product that this shop follows, and the fields each is made of. */
+    const PARTS = [
+        'title'       => ['title'],
+        'description' => ['long_description'],
+        'sku'         => ['sku'],
+        'price'       => ['price', 'discounted_price'],
+        'category'    => ['category_title'],
+        'size'        => ['max_length', 'max_width', 'max_height', 'max_weight'],
+        'answers'     => ['category_id', 'country_code', 'is_vat_inclusive', 'vat_percentage', 'is_pharma', 'product_condition'],
+        'images'      => ['images'],
+    ];
+
     /** @var SGY_Connect_Client */
     private $client;
 
@@ -22,382 +30,340 @@ class SGY_Connect_Catalogue
         $this->client = $client;
     }
 
-    /**
-     * Fetch one page of the Surplus catalogue. Passes the store currency so the server returns a
-     * converted price + the FX note. Returns the raw API result array (ok/status/data/error).
-     */
-    public function fetch($page = 1, $search = '', $category = 0, $sort = 'newest')
+    /** One page of the seller's Surplus-GY products, priced in this shop's currency too. */
+    public function fetch($page = 1, $search = '', $category = 0, $sort = 'newest', $perPage = 24)
     {
-        $query = [
-            'page'     => max(1, (int) $page),
-            'per_page' => 24,
-            'currency' => get_woocommerce_currency(),
-        ];
-        if ($search !== '') {
-            $query['search'] = (string) $search;
-        }
-        if ((int) $category > 0) {
-            $query['category'] = (int) $category;
-        }
-        if ($sort !== '' && $sort !== 'newest') {
-            $query['sort'] = (string) $sort;
-        }
-
+        $query = ['page' => max(1, (int) $page), 'per_page' => $perPage, 'currency' => get_woocommerce_currency()];
+        $query += array_filter(['search' => (string) $search, 'category' => (int) $category, 'sort' => $sort === 'newest' ? '' : (string) $sort]);
         $res = $this->client->get('/catalogue', $query);
-
-        // Cache the FX rate so the instant-sync webhook (which carries GYD prices) can convert too.
-        if (! empty($res['ok']) && isset($res['data']['fx_rate']) && $res['data']['fx_rate']) {
-            update_option('sgy_connect_fx_rate', (float) $res['data']['fx_rate'], false);
-            update_option('sgy_connect_fx_currency', get_woocommerce_currency(), false);
-            update_option('sgy_connect_fx_at', time(), false);
+        if ($res['ok'] && ! empty($res['data']['fx_rate'])) {
+            self::keep_rate((float) $res['data']['fx_rate']);
         }
 
         return $res;
     }
 
-    /**
-     * The GYD -> store-currency rate (store-currency units per 1 GYD). Cached from the last catalogue
-     * fetch; refreshed from the server (one tiny request) when missing, stale, or the currency changed.
-     * Returns 0.0 for a GYD store (no conversion needed).
-     */
-    public function current_fx_rate()
+    private static function keep_rate($rate)
+    {
+        update_option('sgy_connect_fx_rate', $rate, false);
+        update_option('sgy_connect_fx_currency', get_woocommerce_currency(), false);
+        update_option('sgy_connect_fx_at', time(), false);
+    }
+
+    /** This shop's currency for 1 Guyana dollar. 1 for a shop in Guyana dollars, null when it is not known. */
+    public function rate()
     {
         $currency = get_woocommerce_currency();
         if ($currency === 'GYD') {
-            return 0.0;
+            return 1.0;
+        }
+        $known = get_option('sgy_connect_fx_currency') === $currency ? (float) get_option('sgy_connect_fx_rate') : 0.0;
+        if ($known <= 0 || time() - (int) get_option('sgy_connect_fx_at') > 6 * HOUR_IN_SECONDS) {
+            $res = $this->client->get('/catalogue', ['page' => 1, 'per_page' => 1, 'currency' => $currency]);
+            if ($res['ok'] && ! empty($res['data']['fx_rate'])) {
+                $known = (float) $res['data']['fx_rate'];
+                self::keep_rate($known);
+            }
         }
 
-        $cached = (float) get_option('sgy_connect_fx_rate');
-        if ($cached > 0 && get_option('sgy_connect_fx_currency') === $currency && (time() - (int) get_option('sgy_connect_fx_at')) < HOUR_IN_SECONDS) {
-            return $cached;
-        }
-
-        $res = $this->client->get('/catalogue', ['page' => 1, 'per_page' => 1, 'currency' => $currency]);
-        if (! empty($res['ok']) && ! empty($res['data']['fx_rate'])) {
-            $rate = (float) $res['data']['fx_rate'];
-            update_option('sgy_connect_fx_rate', $rate, false);
-            update_option('sgy_connect_fx_currency', $currency, false);
-            update_option('sgy_connect_fx_at', time(), false);
-
-            return $rate;
-        }
-
-        return $cached > 0 ? $cached : 0.0;
+        return $known > 0 ? $known : null;
     }
 
+    // ── bringing a product in ─────────────────────────────────────────────────────────────────────
+
     /**
-     * Create or update a WooCommerce product from a Surplus catalogue/webhook row (the serializer shape).
-     * Idempotent: matches an existing Woo product by the _sgy_product_id meta so a re-import or a webhook
-     * updates in place instead of duplicating. Returns ['result'=>created|updated|error, 'woo_id', 'message'].
-     *
-     * @param array $row     one product from the catalogue/webhook payload
-     * @param float $fxRate  store-currency units per 1 GYD (0/absent = the store is GYD, or use pre-converted)
+     * @return array{result: string, woo_id: int, message: string, link: array|null} link: what to tell Surplus-GY
      */
-    public function import_product(array $row, $fxRate = 0.0)
+    public function bring_in(array $row)
     {
-        $surplusId = isset($row['surplus_product_id']) ? (int) $row['surplus_product_id'] : 0;
+        $surplusId = (int) (isset($row['surplus_product_id']) ? $row['surplus_product_id'] : 0);
+        $say = function ($result, $id = 0, $message = '', $link = null) { return ['result' => $result, 'woo_id' => (int) $id, 'message' => $message, 'link' => $link]; };
         if ($surplusId <= 0) {
-            return ['result' => 'error', 'woo_id' => 0, 'message' => 'missing surplus_product_id'];
+            return $say('error', 0, __('This product could not be read.', 'sgy-connect'));
+        }
+        if (! empty($row['is_bundle']) || ! empty($row['is_custom']) || ! empty($row['is_digital'])) {
+            return $say('skipped', 0, __('Bundles, digital and made-to-order products cannot be brought into WooCommerce.', 'sgy-connect'));
         }
 
-        // Surplus bundles and Custom & Engraving products have no WooCommerce equivalent the plugin can
-        // build; flattening them into a simple product would corrupt the store, so they are skipped.
-        if (! empty($row['is_bundle']) || ! empty($row['is_custom'])) {
-            $kind = ! empty($row['is_bundle']) ? 'bundle' : 'custom';
-            SGY_Connect_Logger::log('inbound', 'import', 'skipped', 'surplus #' . $surplusId . ' (' . $kind . '): unsupported_product_kind');
+        $id = self::find($surplusId);
+        if ($id && ! SGY_Connect_Link::from_surplus($id)) {
+            return $say('skipped', $id, __('It is in your shop already.', 'sgy-connect'));
+        }
+        if ($id && get_post_status($id) === 'trash') {
+            return $say('skipped', $id, __('It is in your shop\'s bin. Restore it or delete it for good first.', 'sgy-connect'));
+        }
+        $rate = $this->rate();
+        if ($rate === null) {
+            return $say('error', 0, __('The exchange rate could not be read, so nothing was priced. Try again in a few minutes.', 'sgy-connect'));
+        }
+        $withOptions = (int) (isset($row['product_type']) ? $row['product_type'] : 1) === 2 && ! empty($row['variants']) && ! empty($row['attributes']);
 
-            return ['result' => 'skipped', 'woo_id' => 0, 'message' => 'unsupported_product_kind'];
+        // The shop sells this already under the same stock code: the two are tied together and neither is rewritten.
+        $same = ! $id && ! empty($row['sku']) ? (int) wc_get_product_id_by_sku((string) $row['sku']) : 0;
+        if ($same) {
+            $product = wc_get_product($same);
+            if (! $product || $product->is_type('variation') || SGY_Connect_Link::surplus_id($same) || $product->is_type('variable') !== $withOptions) {
+                /* translators: %s: stock code */
+                return $say('skipped', $same, sprintf(__('Another product in your shop uses the stock code %s.', 'sgy-connect'), $row['sku']));
+            }
+            SGY_Connect_Link::attach($same, $surplusId, 'store');
+            SGY_Connect_Link::settle($same, self::standing_of($row) + ['price_sync_paused' => true]);
+            $parts = SGY_Connect_Payload::parts($product);
+            SGY_Connect_Payload::remember($same, $parts, array_keys($parts));
+            SGY_Connect_Sync::queue($same); // its own count goes over
+
+            return $say('matched', $same, '', ['surplus_product_id' => $surplusId, 'external_id' => (string) $same, 'matched' => true]);
         }
 
+        $isNew = ! $id;
         try {
-            $wooId = self::find_woo_product_by_surplus_id($surplusId);
-            $isNew = ! $wooId;
+            $id = SGY_Connect_Sync::without_push(function () use ($id, $row, $rate, $withOptions) {
+                $product = $id ? wc_get_product($id) : ($withOptions ? new WC_Product_Variable() : new WC_Product_Simple());
 
-            /**
-             * ⚠️ A SURPLUS PRODUCT WITH OPTIONS IS BUILT AS A WOOCOMMERCE VARIABLE PRODUCT NOW.
-             *
-             * It used to be flattened into one WC_Product_Simple "priced from the master", which lost
-             * the sizes and the colours and, far worse, did not stay lost: the flattened product still
-             * got `_sgy_product_id`, so the plugin's own instant sync started firing for it, and the
-             * next thing the shop typed pushed a single price and a single stock figure back at a
-             * Surplus product whose real prices and stock live one row per option. The master price
-             * being what the LISTING shows and the option price being what the CHECKOUT charges is how
-             * "shown is not charged" gets shipped.
-             */
-            $wantsVariations = (int) (isset($row['product_type']) ? $row['product_type'] : 1) === 2
-                && ! empty($row['variants']) && ! empty($row['attributes']);
-
-            $product = $wooId ? wc_get_product($wooId) : null;
-
-            // Switching an existing simple product to variable (or the reverse) needs a real class
-            // change; Woo keys that off the product_type taxonomy, so set it before re-reading.
-            if ($product && $wantsVariations && ! $product->is_type('variable')) {
-                wp_set_object_terms($product->get_id(), 'variable', 'product_type');
-                $product = wc_get_product($product->get_id());
-            }
-
-            if (! $product) {
-                $product = $wantsVariations ? new WC_Product_Variable() : new WC_Product_Simple();
-                $isNew = true;
-            }
-
-            $product->set_name((string) ($row['title'] ?? ''));
-            if (isset($row['long_description'])) {
-                $product->set_description((string) $row['long_description']);
-            }
-            if (! empty($row['sku'])) {
-                // Only set the SKU if it is free (Woo enforces uniqueness and throws otherwise).
-                $existingBySku = wc_get_product_id_by_sku((string) $row['sku']);
-                if (! $existingBySku || (int) $existingBySku === (int) $product->get_id()) {
-                    $product->set_sku((string) $row['sku']);
-                }
-            }
-
-            /**
-             * Price and stock, on the parent, for a SIMPLE product only.
-             *
-             * ⚠️ A VARIABLE PARENT MUST BE LEFT EMPTY. Surplus's `price` and `stock` on a product with
-             * options are a derived summary (the lowest option price, the total of the option stock).
-             * Writing them onto the Woo parent would make that parent look like a priced, stocked
-             * product in its own right, which is what fed the parent-level figures straight back into
-             * the next outbound sync. The real numbers go on the variations below.
-             */
-            if (! $wantsVariations) {
-                // Price: use the server-converted value when present, else convert here, else the GYD figure.
-                $product->set_regular_price((string) $this->store_price($row, 'price', $fxRate));
-                $sale = $this->store_price($row, 'discounted_price', $fxRate);
-                $product->set_sale_price($sale !== null && $sale !== '' ? (string) $sale : '');
-
-                // Stock. Surplus sends a big sentinel for "unlimited"; treat that as not-managed/in-stock.
-                $stock = isset($row['stock']) ? (int) $row['stock'] : 0;
-                if ($stock >= 999990) {
-                    $product->set_manage_stock(false);
-                    $product->set_stock_status('instock');
-                } else {
-                    $product->set_manage_stock(true);
-                    $product->set_stock_quantity($stock);
-                    $product->set_stock_status($stock > 0 ? 'instock' : 'outofstock');
-                }
-            } else {
-                $product->set_manage_stock(false); // the variations count, not the parent
-            }
-
-            // Physical: Surplus dimensions are cm and weight kg -> convert into the store's units.
-            if (! empty($row['max_length'])) { $product->set_length((string) $this->from_cm((float) $row['max_length'])); }
-            if (! empty($row['max_width']))  { $product->set_width((string) $this->from_cm((float) $row['max_width'])); }
-            if (! empty($row['max_height'])) { $product->set_height((string) $this->from_cm((float) $row['max_height'])); }
-            if (! empty($row['max_weight'])) { $product->set_weight((string) $this->from_kg((float) $row['max_weight'])); }
-
-            // Category: auto-create the Woo category from the exact Surplus name and assign it.
-            if (! empty($row['category_title'])) {
-                $termId = self::ensure_category((string) $row['category_title']);
-                if ($termId) {
-                    $product->set_category_ids([$termId]);
-                }
-            }
-
-            $product->set_status('publish');
-            $wooId = $product->save();
-
-            // The options themselves, AFTER the parent has an id to attach them to. Variations are
-            // updated in place rather than rebuilt, so a variation id this shop's own orders point at
-            // survives, and a combination Surplus no longer sends goes out of stock instead of away.
-            if ($wantsVariations) {
-                $variableProduct = wc_get_product($wooId);
-                if ($variableProduct && $variableProduct->is_type('variable')) {
-                    $applied = SGY_Connect_Variations::apply_to_woo($variableProduct, $row, $fxRate);
-                    SGY_Connect_Logger::log('inbound', 'import', 'ok', sprintf(
-                        'surplus #%d options: %d added, %d updated, %d taken off sale',
-                        $surplusId, $applied['created'], $applied['updated'], $applied['retired']
-                    ));
-                }
-            }
-
-            // Link + mirror the Surplus-owned fields to _sgy_* meta (drives the editor + gates the sync).
-            update_post_meta($wooId, '_sgy_product_id', $surplusId);
-            update_post_meta($wooId, '_sgy_state', $isNew ? 'imported' : 'updated');
-            update_post_meta($wooId, '_sgy_source', 'surplus');
-            if (! $wantsVariations) {
-                update_post_meta($wooId, '_sgy_import_price_store', (string) $product->get_regular_price());
-                update_post_meta($wooId, '_sgy_import_sale_store', (string) $product->get_sale_price());
-            }
-            foreach ([
-                'category_id'            => 'category_id',
-                'country_of_manufacture' => 'country_of_manufacture',
-                'is_vat_inclusive'       => 'is_vat_inclusive',
-                'vat_percentage'         => 'vat_percentage',
-                'is_pharma'              => 'is_pharma',
-                'product_condition'      => 'product_condition',
-                'max_length'             => 'max_length',
-                'max_width'              => 'max_width',
-                'max_height'             => 'max_height',
-            ] as $sgyKey => $rowKey) {
-                if (isset($row[$rowKey]) && $row[$rowKey] !== null && $row[$rowKey] !== '') {
-                    update_post_meta($wooId, '_sgy_' . $sgyKey, is_bool($row[$rowKey]) ? (int) $row[$rowKey] : $row[$rowKey]);
-                }
-            }
-
-            // Images: sideload any that are not already attached (first = featured).
-            if (! empty($row['images']) && is_array($row['images'])) {
-                $this->sideload_images($wooId, $row['images']);
-            }
-
-            return ['result' => $isNew ? 'created' : 'updated', 'woo_id' => (int) $wooId, 'message' => ''];
-        } catch (\Throwable $e) {
-            return ['result' => 'error', 'woo_id' => 0, 'message' => $e->getMessage()];
-        }
-    }
-
-    /**
-     * Import a product AND register the mapping on Surplus so instant Surplus->Woo sync fires for it
-     * afterwards. Suppresses the plugin's own Woo->Surplus sync during the write (echo guard). Used by
-     * the "Import from Surplus" screen.
-     */
-    public function import_and_link(array $row, $fxRate = 0.0)
-    {
-        $result = SGY_Connect_Sync::without_push(function () use ($row, $fxRate) {
-            return $this->import_product($row, $fxRate);
-        });
-
-        if ($result['result'] !== 'error' && (int) $result['woo_id'] > 0 && ! empty($row['surplus_product_id'])) {
-            $link = $this->client->post('/catalogue/link', [
-                'surplus_product_id' => (int) $row['surplus_product_id'],
-                'external_id'        => (string) $result['woo_id'],
-            ]);
-            if (empty($link['ok'])) {
-                $result['message'] = trim($result['message'] . ' (imported, but sync link failed: ' . (isset($link['error']) ? $link['error'] : 'unknown') . ')');
-            }
+                return $this->write($product, $row, array_keys(self::PARTS), $rate, $withOptions, ! $id);
+            });
+        } catch (Throwable $e) {
+            return $say('error', 0, $e->getMessage());
         }
 
-        return $result;
+        return $say($isNew ? 'created' : 'updated', $id, '', ['surplus_product_id' => $surplusId, 'external_id' => (string) $id]);
     }
 
-    /** Register many Surplus->Woo mappings in one call (used by the background bulk import). */
-    public function link_batch(array $pairs)
+    /** Bring one product in and tell Surplus-GY which one it is here. */
+    public function bring_in_and_link(array $row)
     {
-        $pairs = array_values(array_filter($pairs));
-        if (empty($pairs)) {
+        $out = $this->bring_in($row);
+        if ($out['link'] && ! $this->link([$out['link']])) {
+            $out['message'] = __('It is in your shop, but Surplus-GY could not be told. Bring it in again to finish.', 'sgy-connect');
+        }
+
+        return $out;
+    }
+
+    public function link(array $links)
+    {
+        return ! $links || $this->client->post('/catalogue/link-batch', ['links' => array_values($links)])['ok'];
+    }
+
+    /** A product that began on Surplus-GY changed there. */
+    public function follow($productId, array $row, $correlationId = '')
+    {
+        $product = SGY_Connect_Sync::fresh($productId);
+        if (! $product || $product->get_status() === 'trash') {
             return;
         }
-        $this->client->post('/catalogue/link-batch', ['links' => $pairs]);
+        $received = array_filter((array) SGY_Connect_Link::get($productId, 'received'));
+        $names = [];
+        foreach (self::prints($row) as $name => $print) {
+            if (! isset($received[$name]) || $received[$name] !== $print) {
+                $names[] = $name;
+            }
+        }
+        if (! $names) {
+            return;
+        }
+        $rate = $this->rate();
+        if ($rate === null) {
+            $names = array_diff($names, ['price', 'options']);
+        }
+        try {
+            SGY_Connect_Sync::without_push(function () use ($product, $row, $names, $rate) {
+                $this->write($product, $row, $names, $rate, $product->is_type('variable'), false);
+            });
+            SGY_Connect_Logger::log('inbound', 'product.updated', 'ok', $product->get_name() . ': ' . implode(', ', $names) . ' taken from Surplus-GY', $correlationId);
+        } catch (Throwable $e) {
+            SGY_Connect_Logger::log('inbound', 'product.updated', 'error', $product->get_name() . ': ' . $e->getMessage(), $correlationId);
+        }
     }
 
-    /** The price to set in Woo: the server-converted figure if present, else convert GYD by $fxRate, else raw. */
-    private function store_price(array $row, $key, $fxRate)
+    /** Write some parts of a Surplus-GY product onto the shop's product. @return int its id */
+    private function write($product, array $row, array $names, $rate, $withOptions, $isNew)
     {
-        $convertedKey = $key . '_converted';
-        if (array_key_exists($convertedKey, $row) && $row[$convertedKey] !== null) {
-            return $row[$convertedKey];
+        $has = function ($name) use ($names, $isNew) { return $isNew || in_array($name, $names, true); };
+        if ($has('title')) {
+            $product->set_name(sanitize_text_field((string) $row['title']));
         }
-        if (! isset($row[$key]) || $row[$key] === null || $row[$key] === '') {
-            return $key === 'discounted_price' ? null : '';
+        if ($has('description')) {
+            $product->set_description(wp_kses_post((string) (isset($row['long_description']) ? $row['long_description'] : '')));
         }
-        $gyd = (float) $row[$key];
-        if ($fxRate > 0 && get_woocommerce_currency() !== 'GYD') {
-            return round($gyd * (float) $fxRate, 2);
+        if ($has('sku') && ! empty($row['sku'])) {
+            $holder = (int) wc_get_product_id_by_sku((string) $row['sku']);
+            if (! $holder || $holder === (int) $product->get_id()) {
+                $product->set_sku((string) $row['sku']);
+            }
+        }
+        if (! $withOptions && $has('price')) {
+            $regular = self::store_price($row, 'price', $rate);
+            if ($regular !== null) {
+                $sale = self::store_price($row, 'discounted_price', $rate);
+                $product->set_regular_price((string) $regular);
+                $product->set_sale_price($sale === null ? '' : (string) $sale);
+            }
+        }
+        if ($has('size')) {
+            foreach (['max_length' => 'length', 'max_width' => 'width', 'max_height' => 'height', 'max_weight' => 'weight'] as $theirs => $ours) {
+                if (! empty($row[$theirs])) {
+                    $set = 'set_' . $ours;
+                    $product->$set((string) round($ours === 'weight'
+                        ? wc_get_weight((float) $row[$theirs], get_option('woocommerce_weight_unit'), 'lbs')
+                        : wc_get_dimension((float) $row[$theirs], get_option('woocommerce_dimension_unit'), 'in'), 3));
+                }
+            }
+        }
+        if ($has('category') && ! empty($row['category_title'])) {
+            $term = self::ensure_category((string) $row['category_title']);
+            if ($term) {
+                $product->set_category_ids($isNew ? [$term] : array_unique(array_merge($product->get_category_ids(), [$term])));
+            }
+        }
+        if ($isNew) {
+            $withOptions ? $product->set_manage_stock(false) : self::set_count($product, (int) (isset($row['stock']) ? $row['stock'] : 0));
+            $product->set_status((int) (isset($row['status']) ? $row['status'] : 0) === 1 ? 'publish' : 'draft');
+        }
+        $id = (int) $product->save();
+        if (! $id) {
+            throw new RuntimeException(__('WooCommerce did not save the product.', 'sgy-connect'));
+        }
+        if ($isNew) {
+            SGY_Connect_Link::attach($id, $row['surplus_product_id'], 'surplus');
+        }
+        if ($withOptions && ($isNew || array_intersect(['options', 'price'], $names))) {
+            SGY_Connect_Variations::apply_to_woo(wc_get_product($id), $row, $rate, $isNew, $rate !== null);
+        }
+        if ($has('answers')) {
+            foreach (['category_id' => 'category_id', 'country_of_manufacture' => 'country_code', 'is_vat_inclusive' => 'is_vat_inclusive', 'vat_percentage' => 'vat_percentage', 'product_condition' => 'product_condition'] as $ours => $theirs) {
+                SGY_Connect_Link::set($id, $ours, isset($row[$theirs]) ? (string) $row[$theirs] : '');
+            }
+            SGY_Connect_Link::set($id, 'is_pharma', empty($row['is_pharma']) ? 'no' : 'yes');
+        }
+        if ($has('images') && ! empty($row['images'])) {
+            $this->write_images($id, (array) $row['images']);
         }
 
-        return $gyd;
+        SGY_Connect_Link::settle($id, self::standing_of($row));
+        $received = $isNew ? [] : array_filter((array) SGY_Connect_Link::get($id, 'received'));
+        $prints = self::prints($row);
+        SGY_Connect_Link::set($id, 'received', $isNew ? $prints : array_intersect_key($prints, array_flip($names)) + $received);
+
+        // What was just taken from Surplus-GY is not news to it.
+        $parts = SGY_Connect_Payload::parts(SGY_Connect_Sync::fresh($id));
+        $taken = ['title' => 'title', 'description' => 'long_description', 'sku' => 'sku', 'price' => 'price', 'options' => 'price'];
+        $sent = $isNew ? array_keys($parts) : array_values(array_intersect_key($taken, array_flip($names)));
+        foreach (array_keys($parts) as $part) {
+            if (strpos($part, 'surplus.') === 0 && $has(strpos($part, 'surplus.max_') === 0 ? 'size' : 'answers')) {
+                $sent[] = $part;
+            }
+        }
+        SGY_Connect_Payload::remember($id, $parts, $sent);
+
+        return $id;
     }
 
-    /** Find an existing Woo product previously imported/linked for this Surplus id. */
-    public static function find_woo_product_by_surplus_id($surplusId)
+    private static function standing_of(array $row)
     {
-        $ids = get_posts([
-            'post_type'      => 'product',
-            'post_status'    => 'any',
-            'meta_key'       => '_sgy_product_id',
-            'meta_value'     => (int) $surplusId,
-            'fields'         => 'ids',
-            'posts_per_page' => 1,
-            'no_found_rows'  => true,
-        ]);
+        $approval = (int) (isset($row['approval_status']) ? $row['approval_status'] : 0);
+        $listed = (int) (isset($row['status']) ? $row['status'] : 0);
 
-        return $ids ? (int) $ids[0] : 0;
+        return [
+            'approval' => $approval === 1 ? 'approved' : ($approval === 0 ? 'pending' : 'rejected'),
+            'status'   => $listed,
+            'url'      => $approval === 1 && $listed === 1 && ! empty($row['url']) ? esc_url_raw($row['url']) : '',
+        ];
     }
 
-    /** Find-or-create a WooCommerce product category by its exact name; returns the term id (or 0). */
-    public static function ensure_category($name)
+    /** @return array<string, string> part => print of its present value on Surplus-GY */
+    private static function prints(array $row)
     {
-        $name = trim((string) $name);
-        if ($name === '') {
-            return 0;
+        $out = [];
+        foreach (self::PARTS as $name => $fields) {
+            $out[$name] = SGY_Connect_Payload::print_of(array_map(function ($f) use ($row) { return isset($row[$f]) ? $row[$f] : null; }, $fields));
         }
+        if (! empty($row['variants'])) {
+            $out['options'] = SGY_Connect_Payload::print_of([
+                isset($row['attributes']) ? $row['attributes'] : null,
+                array_map(function ($v) { return [$v['options'], $v['regular_price'], $v['sale_price']]; }, $row['variants']),
+            ]);
+        }
+
+        return $out;
+    }
+
+    // ── helpers ───────────────────────────────────────────────────────────────────────────────────
+
+    /** A Surplus-GY price in this shop's currency, or null when there is none. Whole Guyana dollars stay whole. */
+    public static function store_price(array $row, $key, $rate)
+    {
+        if (isset($row[$key . '_converted'])) {
+            return $row[$key . '_converted'];
+        }
+
+        return $rate !== null && isset($row[$key]) && (float) $row[$key] > 0 ? round((float) $row[$key] * $rate, 2) : null;
+    }
+
+    public static function set_count($product, $count)
+    {
+        $counted = $count < 999990;
+        $product->set_manage_stock($counted);
+        if ($counted) {
+            $product->set_stock_quantity($count);
+        }
+        $product->set_stock_status($count > 0 ? 'instock' : 'outofstock');
+    }
+
+    /** The shop's product for a Surplus-GY listing, one in the bin included. */
+    public static function find($surplusId)
+    {
+        global $wpdb;
+        $ids = $wpdb->get_col($wpdb->prepare(
+            "SELECT p.ID FROM {$wpdb->posts} p JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_sgy_product_id' AND m.meta_value = %s WHERE p.post_type = 'product' ORDER BY (p.post_status = 'trash'), p.ID",
+            (string) (int) $surplusId
+        ));
+        foreach ($ids as $id) {
+            if (SGY_Connect_Link::surplus_id((int) $id)) {
+                return (int) $id;
+            }
+        }
+
+        return 0;
+    }
+
+    private static function ensure_category($name)
+    {
+        $name = trim($name);
         $term = get_term_by('name', $name, 'product_cat');
-        if ($term && ! is_wp_error($term)) {
+        if ($term) {
             return (int) $term->term_id;
         }
-        $created = wp_insert_term($name, 'product_cat');
-        if (is_wp_error($created)) {
-            // A concurrent create may have won the race; look it up again.
-            $term = get_term_by('name', $name, 'product_cat');
+        $made = wp_insert_term($name, 'product_cat');
 
-            return ($term && ! is_wp_error($term)) ? (int) $term->term_id : 0;
-        }
-
-        return (int) $created['term_id'];
+        return is_wp_error($made) ? (int) $made->get_error_data('term_exists') : (int) $made['term_id'];
     }
 
-    /** Sideload image URLs onto the product (featured + gallery), skipping ones already attached by URL. */
-    private function sideload_images($wooId, array $urls)
+    /** The listing's pictures in the listing's order, then whatever the seller added here. */
+    private function write_images($productId, array $urls)
     {
         require_once ABSPATH . 'wp-admin/includes/media.php';
         require_once ABSPATH . 'wp-admin/includes/file.php';
         require_once ABSPATH . 'wp-admin/includes/image.php';
 
-        $existing = (array) get_post_meta($wooId, '_sgy_image_src', true);
-        $gallery = [];
-        $featureSet = (bool) get_post_thumbnail_id($wooId);
-
-        foreach (array_slice($urls, 0, 5) as $url) {
+        $known = array_filter((array) SGY_Connect_Link::get($productId, 'image_map'));
+        $now = [];
+        foreach (array_slice($urls, 0, SGY_Connect_Payload::MAX_IMAGES) as $url) {
             $url = esc_url_raw($url);
-            if (! $url || in_array($url, $existing, true)) {
-                continue;
-            }
-            $attachmentId = media_sideload_image($url, $wooId, null, 'id');
-            if (is_wp_error($attachmentId)) {
-                continue;
-            }
-            $existing[] = $url;
-            if (! $featureSet) {
-                set_post_thumbnail($wooId, $attachmentId);
-                $featureSet = true;
-            } else {
-                $gallery[] = $attachmentId;
+            $id = isset($known[$url]) && wp_attachment_is_image($known[$url]) ? (int) $known[$url] : media_sideload_image($url, $productId, null, 'id');
+            if ($url && ! is_wp_error($id)) {
+                $now[$url] = (int) $id;
             }
         }
-
-        if ($gallery) {
-            $prior = wc_get_product($wooId);
-            if ($prior) {
-                $ids = array_merge($prior->get_gallery_image_ids(), $gallery);
-                $prior->set_gallery_image_ids(array_values(array_unique($ids)));
-                $prior->save();
-            }
+        if (! $now) {
+            return;
         }
-        update_post_meta($wooId, '_sgy_image_src', array_values(array_unique($existing)));
-    }
-
-    /** Surplus stores dimensions in cm; convert to the store's configured dimension unit. */
-    private function from_cm($cm)
-    {
-        switch (get_option('woocommerce_dimension_unit')) {
-            case 'mm': return round($cm * 10, 2);
-            case 'm':  return round($cm / 100, 4);
-            case 'in': return round($cm / 2.54, 2);
-            case 'yd': return round($cm / 91.44, 4);
-            default:   return round($cm, 2); // cm
-        }
-    }
-
-    /** Surplus stores weight in kg; convert to the store's configured weight unit. */
-    private function from_kg($kg)
-    {
-        switch (get_option('woocommerce_weight_unit')) {
-            case 'g':   return round($kg * 1000, 0);
-            case 'lbs': return round($kg / 0.453592, 3);
-            case 'oz':  return round($kg / 0.0283495, 2);
-            default:    return round($kg, 3); // kg
-        }
+        $product = wc_get_product($productId);
+        $own = array_diff(array_filter(array_merge([(int) $product->get_image_id()], $product->get_gallery_image_ids())), $known, $now);
+        $all = array_merge(array_values($now), array_values($own));
+        $product->set_image_id(array_shift($all));
+        $product->set_gallery_image_ids($all);
+        $product->save();
+        SGY_Connect_Link::set($productId, 'image_map', $now);
     }
 }

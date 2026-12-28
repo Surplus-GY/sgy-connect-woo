@@ -1,63 +1,42 @@
 <?php
 /**
- * WooCommerce variations <-> Surplus GY options, in ONE place, both directions.
+ * WooCommerce variations and Surplus-GY options, in one place, both directions.
  *
- * ⚠️ WHY THIS FILE HAD TO EXIST BEFORE ANYTHING ELSE WOULD BE SAFE. Until it did, the plugin treated
- * every product as if it had a single price and a single stock figure, and a WooCommerce VARIABLE
- * product has neither: the parent post holds no `_regular_price`, and unless the shop manages stock at
- * parent level `managing_stock()` is false. So the three paths did three different wrong things:
- *
- *   · the IMPORT wizard skipped variable products outright, so a clothing shop could not bring its
- *     catalogue to Surplus at all;
- *   · the INSTANT SYNC did fire for one (any product with a `_sgy_product_id`, which the reverse
- *     import sets), and sent `price => ''` and `stock => 999998`, the plugin's own "unlimited"
- *     sentinel. Reproduced against the real Surplus endpoint: a 5/3/2 product's master stock went to
- *     1,000,008 and a warehouse row appeared holding 999,998 against no option, while the three real
- *     options did not move;
- *   · the REVERSE import flattened a Surplus product that has options into one plain Woo product
- *     priced from the master, so the shop's own catalogue lost the sizes and the colours.
- *
- * Surplus refuses a parent-level price or stock on a product with options now, so the sync above would
- * be answered with a warning rather than silently accepted. This class is the half that sends the right
- * thing instead.
- *
- * @package SGY_Connect
+ * A Surplus-GY option is one exact combination ("Size: Large, Colour: Blue") with its own price and count. A WooCommerce
+ * variation may leave a choice open ("Any colour"), which here becomes one row for each value of that choice, all
+ * reading and moving the same variation's count, exactly as the shop's own page sells it.
  */
 
 defined('ABSPATH') || exit;
 
 class SGY_Connect_Variations
 {
-    /** Surplus refuses more than this per product; matched here so the shop is told before the request. */
-    const MAX_VARIATIONS = 100;
-    const MAX_ATTRIBUTES = 6;
+    /** Surplus-GY takes no more than this for one product. */
+    const MAX_ROWS = 100;
+    const MAX_CHOICES = 6;
 
-    /** Is this a Woo product with variations? */
-    public static function is_variable($product)
+    /** @var array<int, array> rows of the products read in this request */
+    private static $read = [];
+
+    /** Read a product's variations afresh next time: a long-running worker handles the same product more than once. */
+    public static function reread($productId)
     {
-        return $product && method_exists($product, 'is_type') && $product->is_type('variable');
+        unset(self::$read[(int) $productId]);
     }
 
-    /**
-     * The product's option groups, as Surplus wants them: [['name' => 'Size', 'options' => [...]]].
-     *
-     * Only attributes marked "Used for variations" are sent. A Woo attribute that is not used for
-     * variations is a specification (material, warranty), not a choice a shopper makes, and sending it
-     * as an axis would multiply the combination count for nothing.
-     *
-     * ⚠️ LABELS, NOT SLUGS. A taxonomy attribute is stored as `pa_size` with term slugs like `small`.
-     * Surplus stores the option and its value as the words a shopper reads, and its variant key is
-     * built from those words, so sending slugs would show "pa_size: small" on the product page and
-     * would not match the terms this same class sends for the variations.
-     */
-    public static function attributes_of($product)
+    public static function is_variable($product)
+    {
+        return $product && $product->is_type('variable');
+    }
+
+    /** The choices a shopper makes, in the shop's own order and words: [['name' => 'Size', 'options' => ['S', 'M']]]. */
+    public static function choices_of($product)
     {
         $out = [];
         foreach ($product->get_attributes() as $attribute) {
-            if (! is_object($attribute) || ! method_exists($attribute, 'get_variation') || ! $attribute->get_variation()) {
-                continue;
+            if (! is_object($attribute) || ! $attribute->get_variation()) {
+                continue; // a specification such as the material, not a choice
             }
-            $name = wc_attribute_label($attribute->get_name(), $product);
             $options = [];
             if ($attribute->is_taxonomy()) {
                 foreach ((array) $attribute->get_terms() as $term) {
@@ -67,106 +46,121 @@ class SGY_Connect_Variations
                 $options = array_map('trim', (array) $attribute->get_options());
             }
             $options = array_values(array_filter($options, function ($o) { return $o !== ''; }));
-            if ($name === '' || empty($options)) {
-                continue;
-            }
-            $out[] = ['name' => $name, 'options' => $options];
-            if (count($out) >= self::MAX_ATTRIBUTES) {
-                break;
+            $name = wc_attribute_label($attribute->get_name(), $product);
+            if ($name !== '' && $options) {
+                $out[] = ['name' => $name, 'options' => $options];
             }
         }
 
-        return $out;
+        return array_slice($out, 0, self::MAX_CHOICES);
     }
 
     /**
-     * The product's variations, as Surplus wants them.
+     * Every combination the shop sells, and why any variation is not among them.
      *
-     * ⚠️ A VARIATION WITH AN EMPTY ATTRIBUTE VALUE IS SKIPPED, NOT GUESSED. WooCommerce lets a variation
-     * leave an axis blank, which means "any value of this axis". Surplus has no such thing: every
-     * `product_attribute_details` row names one exact combination. Expanding an "any" into every value
-     * would invent rows the shop never priced, and sending it with a blank would collide every "any"
-     * variation onto the same Surplus row and leave whichever arrived last holding the price. It is
-     * reported to the shop instead.
-     *
-     * @return array{variations:array, skipped:int}
+     * @return array{rows: array<string, array{options: array, variation: WC_Product_Variation}>, left_out: string[], complete: bool}
      */
-    public static function variations_of($product)
+    public static function rows($product)
     {
-        $axes = array();
-        foreach (self::attributes_of($product) as $attribute) {
-            $axes[] = $attribute['name'];
+        $id = (int) $product->get_id();
+        if (! isset(self::$read[$id])) {
+            self::$read = array_slice(self::$read, -20, null, true) + [$id => self::read_rows($product)];
         }
 
-        $variations = [];
-        $skipped = 0;
+        return self::$read[$id];
+    }
+
+    private static function read_rows($product)
+    {
+        $choices = self::choices_of($product);
+        $rows = [];
+        $taken = [];
+        $noPrice = 0;
+        $over = 0;
+        $complete = true;
 
         foreach ($product->get_children() as $childId) {
-            if (count($variations) >= self::MAX_VARIATIONS) {
-                $skipped++;
-                continue;
-            }
             $variation = wc_get_product($childId);
             if (! $variation) {
+                $complete = false;
                 continue;
             }
-
-            $options = self::options_of($variation, $product);
-            if (count($options) !== count($axes)) {
-                $skipped++;
-                continue; // an "any" axis, or an axis the parent no longer declares
+            if ($variation->get_status() !== 'publish') {
+                continue; // switched off in the shop
             }
-
-            $regular = $variation->get_regular_price();
-            $sale = $variation->get_sale_price();
-
-            $payload = [
-                'options'          => $options,
-                'stock'            => self::stock_of($variation, $product),
-                'sku'              => $variation->get_sku(),
-                'image'            => self::image_of($variation),
-            ];
-
-            $regular = $regular !== '' ? (string) $regular : (string) $variation->get_price();
-            $sale = (string) $sale;
-            $baselineRegular = get_post_meta($childId, '_sgy_import_price_store', true);
-            $baselineSale = get_post_meta($childId, '_sgy_import_sale_store', true);
-
-            if (! metadata_exists('post', $childId, '_sgy_import_price_store') || $regular !== (string) $baselineRegular) {
-                $payload['price'] = $regular;
+            $priced = SGY_Connect_Payload::prices($variation) !== null;
+            $noPrice += $priced ? 0 : 1;
+            foreach (self::combinations($choices, self::options_of($variation, $product)) as $options) {
+                $key = self::key($options);
+                if (isset($taken[$key])) {
+                    continue; // the shop sells the first variation that fits, so that one stands
+                }
+                $taken[$key] = true;
+                if (! $priced) {
+                    continue;
+                }
+                if (count($rows) >= self::MAX_ROWS) {
+                    $over++;
+                    continue;
+                }
+                $rows[$key] = ['options' => $options, 'variation' => $variation];
             }
-            if (! metadata_exists('post', $childId, '_sgy_import_sale_store') || $sale !== (string) $baselineSale) {
-                $payload['discounted_price'] = $sale !== '' ? $sale : null;
-            }
-
-            $variations[] = $payload;
         }
 
-        return ['variations' => $variations, 'skipped' => $skipped];
+        $leftOut = [];
+        if ($noPrice) {
+            /* translators: %d: number of variations */
+            $leftOut[] = sprintf(_n('%d variation has no price, so it was left out.', '%d variations have no price, so they were left out.', $noPrice, 'sgy-connect'), $noPrice);
+        }
+        if ($over) {
+            /* translators: 1: the most combinations allowed 2: how many were left out */
+            $leftOut[] = sprintf(__('Surplus-GY lists up to %1$d combinations for one product, so %2$d were left out.', 'sgy-connect'), self::MAX_ROWS, $over);
+        }
+
+        return ['rows' => $rows, 'left_out' => $leftOut, 'complete' => $complete];
     }
 
-    /**
-     * One variation's option values as ['Size' => 'Large'], in the words Surplus stores.
-     *
-     * `WC_Product_Variation::get_attributes()` returns the axis key WITHOUT the `attribute_` prefix
-     * (`pa_size` or `size`) and, for a taxonomy attribute, the TERM SLUG rather than its name. Both are
-     * translated back here so the pair matches what attributes_of() sent.
-     */
-    private static function options_of($variation, $parent)
+    /** Every exact combination a variation stands for. None when it names a value the product no longer offers. */
+    private static function combinations(array $choices, array $given)
+    {
+        $out = [[]];
+        foreach ($choices as $choice) {
+            $value = isset($given[$choice['name']]) ? $given[$choice['name']] : '';
+            $values = $choice['options'];
+            if ($value !== '') {
+                $values = array_filter($values, function ($option) use ($value) { return self::same($option, $value); });
+            }
+            $next = [];
+            foreach ($out as $so_far) {
+                foreach ($values as $option) {
+                    $next[] = $so_far + [$choice['name'] => $option];
+                    if (count($next) > 5 * self::MAX_ROWS) {
+                        break 2; // far more than can be listed; rows() counts what it leaves out
+                    }
+                }
+            }
+            $out = $next;
+        }
+
+        return $choices ? $out : [];
+    }
+
+    private static function same($a, $b)
+    {
+        return mb_strtolower(trim((string) $a)) === mb_strtolower(trim((string) $b));
+    }
+
+    /** One variation's values in the words the shopper reads, '' for a choice it leaves open. */
+    public static function options_of($variation, $parent)
     {
         $out = [];
         foreach ((array) $variation->get_attributes() as $key => $value) {
             $value = (string) $value;
-            if ($value === '') {
-                continue; // "any" — the caller treats a short list as a skip
+            if ($value !== '' && taxonomy_exists($key)) {
+                $term = get_term_by('slug', $value, $key);
+                $value = $term && ! is_wp_error($term) ? $term->name : $value;
             }
             $label = wc_attribute_label($key, $parent);
-            if (taxonomy_exists($key)) {
-                $term = get_term_by('slug', $value, $key);
-                if ($term && ! is_wp_error($term)) {
-                    $value = $term->name;
-                }
-            }
             if ($label !== '') {
                 $out[$label] = $value;
             }
@@ -175,91 +169,61 @@ class SGY_Connect_Variations
         return $out;
     }
 
-    /**
-     * A variation's stock for Surplus.
-     *
-     * Woo's `manage_stock` on a variation can be 'parent', meaning the parent counts for all of them.
-     * `managing_stock()` already resolves that, so the only extra case is a variation counting nothing
-     * at all, which is the shop saying "unlimited" and must be sent as the in-stock sentinel rather
-     * than as 0, which would take it off sale on Surplus.
-     */
-    private static function stock_of($variation, $parent)
+    /** The variation the shop would sell for these options, or null. */
+    public static function find($product, array $options)
     {
-        if ($variation->managing_stock()) {
-            return max(0, (int) $variation->get_stock_quantity());
+        $rows = self::rows($product)['rows'];
+        $key = self::key($options);
+        if (isset($rows[$key])) {
+            return $rows[$key]['variation'];
         }
-        if ($parent && method_exists($parent, 'managing_stock') && $parent->managing_stock()) {
-            return max(0, (int) $parent->get_stock_quantity());
+        // One without a price is not for sale, but it can still hold a count that has to move.
+        foreach ($product->get_children() as $childId) {
+            $variation = wc_get_product($childId);
+            if ($variation && self::key(self::options_of($variation, $product)) === $key) {
+                return $variation;
+            }
         }
 
-        return $variation->is_in_stock() ? 999998 : 0;
+        return null;
     }
 
-    private static function image_of($variation)
+    public static function image_of($variation)
     {
-        $imageId = $variation->get_image_id();
-        if (! $imageId) {
-            return '';
-        }
-        $url = wp_get_attachment_image_url($imageId, 'full');
+        $id = $variation->get_image_id('edit'); // its own picture only: the parent's is not this option's
+        $url = $id ? wp_get_attachment_image_url($id, 'full') : '';
 
         return $url ? $url : '';
     }
 
-    // ── Surplus -> WooCommerce ────────────────────────────────────────────────────────────────────
-
     /**
-     * Build (or refresh) a WooCommerce VARIABLE product from a Surplus catalogue/webhook row, instead
-     * of flattening it into one plain product.
+     * Write Surplus-GY's options onto a product that came from there. Variations are updated where they are, never made
+     * again, because this shop's orders point at them, and one Surplus-GY no longer has goes out of stock.
      *
-     * ⚠️ THE ORDER OF THE AXES IS PRESERVED EXACTLY AS SURPLUS SENT IT. Surplus rebuilds a variant's
-     * selector key from the option values in the product's own attribute order, so a store that
-     * recreated the product with the axes shuffled would send back combinations that no longer match
-     * the rows they came from, and the next sync would report every one of them as unknown.
-     *
-     * ⚠️ EXISTING VARIATIONS ARE UPDATED IN PLACE, NEVER DELETED AND REBUILT. A variation id is what
-     * this shop's own orders, carts and reports point at; recreating it loses that history and unlinks
-     * the variation's image. A combination Surplus no longer sends is set out of stock and left.
-     *
-     * @param  WC_Product_Variable $product  saved product to attach variations to
-     * @param  array               $row      a serializer row carrying `attributes` and `variants`
-     * @param  float               $fxRate   store-currency units per 1 GYD (0 = the store is GYD)
-     * @return array{created:int, updated:int, retired:int}
+     * @param  bool $counts  true only for a product being made now: afterwards each shop's count moves by change
      */
-    public static function apply_to_woo($product, array $row, $fxRate = 0.0)
+    public static function apply_to_woo($product, array $row, $fxRate, $counts, $prices = true)
     {
-        $attributes = isset($row['attributes']) && is_array($row['attributes']) ? $row['attributes'] : [];
-        $variants = isset($row['variants']) && is_array($row['variants']) ? $row['variants'] : [];
-        if (empty($attributes) || empty($variants)) {
-            return ['created' => 0, 'updated' => 0, 'retired' => 0];
+        $choices = isset($row['attributes']) ? (array) $row['attributes'] : [];
+        $variants = isset($row['variants']) ? (array) $row['variants'] : [];
+        if (! $choices || ! $variants) {
+            return;
         }
 
-        // ---- the axes, as CUSTOM (non-taxonomy) product attributes. Custom rather than global on
-        // purpose: creating global `pa_*` taxonomies on somebody's shop from an import is a change to
-        // the whole store, not to one product, and it cannot be undone by deleting the product.
-        $wooAttributes = [];
-        $position = 0;
-        foreach ($attributes as $attribute) {
-            $name = isset($attribute['name']) ? (string) $attribute['name'] : '';
-            $options = isset($attribute['options']) && is_array($attribute['options']) ? array_values($attribute['options']) : [];
-            if ($name === '' || empty($options)) {
-                continue;
-            }
-            $wooAttribute = new WC_Product_Attribute();
-            $wooAttribute->set_name($name);
-            $wooAttribute->set_options($options);
-            $wooAttribute->set_position($position++);
-            $wooAttribute->set_visible(true);
-            $wooAttribute->set_variation(true);
-            $wooAttributes[] = $wooAttribute;
+        // Custom attributes: a shop-wide one would change more than this product and could not be undone with it.
+        $attributes = [];
+        foreach ($choices as $position => $choice) {
+            $attribute = new WC_Product_Attribute();
+            $attribute->set_name((string) $choice['name']);
+            $attribute->set_options(array_values((array) $choice['options']));
+            $attribute->set_position((int) $position);
+            $attribute->set_visible(true);
+            $attribute->set_variation(true);
+            $attributes[] = $attribute;
         }
-        if (empty($wooAttributes)) {
-            return ['created' => 0, 'updated' => 0, 'retired' => 0];
-        }
-        $product->set_attributes($wooAttributes);
+        $product->set_attributes($attributes);
         $product->save();
 
-        // ---- index what the shop already holds, by the same order-independent key Surplus matches on.
         $existing = [];
         foreach ($product->get_children() as $childId) {
             $child = wc_get_product($childId);
@@ -268,109 +232,60 @@ class SGY_Connect_Variations
             }
         }
 
-        $created = 0;
-        $updated = 0;
-        $seen = [];
-
         foreach ($variants as $variant) {
-            $options = isset($variant['options']) && is_array($variant['options']) ? $variant['options'] : [];
-            if (empty($options)) {
+            $options = isset($variant['options']) ? (array) $variant['options'] : [];
+            if (! $options) {
                 continue;
             }
             $key = self::key($options);
-            $seen[$key] = true;
-
-            $variation = isset($existing[$key]) ? $existing[$key] : null;
-            if (! $variation) {
-                $variation = new WC_Product_Variation();
-                $variation->set_parent_id($product->get_id());
-                $created++;
-            } else {
-                $updated++;
-            }
-
-            $attributeMap = [];
+            $isNew = ! isset($existing[$key]);
+            $variation = $isNew ? new WC_Product_Variation() : $existing[$key];
+            unset($existing[$key]);
+            $variation->set_parent_id($product->get_id());
+            $map = [];
             foreach ($options as $name => $value) {
-                $attributeMap[sanitize_title((string) $name)] = (string) $value;
+                $map[sanitize_title((string) $name)] = (string) $value;
             }
-            $variation->set_attributes($attributeMap);
+            $variation->set_attributes($map);
 
-            // Prices: the server-converted figures when present, else convert the GYD ones here. Same
-            // rule as the simple path, so a store never shows two different conversions of one product.
-            $regular = self::store_price($variant, 'regular_price', $fxRate);
-            $sale = self::store_price($variant, 'sale_price', $fxRate);
-            $variation->set_regular_price($regular !== null ? (string) $regular : '');
-            $variation->set_sale_price($sale !== null && $sale !== '' ? (string) $sale : '');
-
-            $stock = isset($variant['stock']) ? (int) $variant['stock'] : 0;
-            if ($stock >= 999990) {
-                $variation->set_manage_stock(false);
-                $variation->set_stock_status('instock');
-            } else {
-                $variation->set_manage_stock(true);
-                $variation->set_stock_quantity($stock);
-                $variation->set_stock_status($stock > 0 ? 'instock' : 'outofstock');
+            if ($isNew || $prices) {
+                $regular = SGY_Connect_Catalogue::store_price($variant, 'regular_price', $fxRate);
+                if ($regular !== null) {
+                    $sale = SGY_Connect_Catalogue::store_price($variant, 'sale_price', $fxRate);
+                    $variation->set_regular_price((string) $regular);
+                    $variation->set_sale_price($sale === null ? '' : (string) $sale);
+                }
             }
-
+            if ($isNew || $counts) {
+                SGY_Connect_Catalogue::set_count($variation, isset($variant['stock']) ? (int) $variant['stock'] : 0);
+            }
             $variation->save();
-            update_post_meta($variation->get_id(), '_sgy_import_price_store', (string) $variation->get_regular_price());
-            update_post_meta($variation->get_id(), '_sgy_import_sale_store', (string) $variation->get_sale_price());
         }
 
-        // ---- combinations Surplus no longer sends: taken off sale, never removed.
-        $retired = 0;
-        foreach ($existing as $key => $child) {
-            if (isset($seen[$key])) {
-                continue;
-            }
-            if ($child->get_stock_status() === 'outofstock') {
-                continue;
-            }
-            $child->set_stock_status('outofstock');
+        foreach ($existing as $child) {
             if ($child->managing_stock()) {
                 $child->set_stock_quantity(0);
             }
+            $child->set_stock_status('outofstock');
             $child->save();
-            $retired++;
         }
 
-        // Woo caches a variable product's price range; a stale one shows the old "from" price for ever.
-        if (class_exists('WC_Product_Variable')) {
-            WC_Product_Variable::sync($product->get_id());
-        }
+        WC_Product_Variable::sync($product->get_id());
         wc_delete_product_transients($product->get_id());
-
-        return ['created' => $created, 'updated' => $updated, 'retired' => $retired];
     }
 
-    public static function remember_synced_prices($product)
-    {
-        foreach ($product->get_children() as $childId) {
-            $variation = wc_get_product($childId);
-            if (! $variation) {
-                continue;
-            }
-            update_post_meta($childId, '_sgy_import_price_store', (string) $variation->get_regular_price());
-            update_post_meta($childId, '_sgy_import_sale_store', (string) $variation->get_sale_price());
-        }
-    }
-
-    /** The order-independent identity of a combination, matching Surplus's own VariantMap::key(). */
+    /** The same for a combination whatever the order of its choices or the case of its words. */
     public static function key(array $options)
     {
         $pairs = [];
         foreach ($options as $name => $value) {
-            $name = strtolower(trim(str_replace([',', ':'], ['', ' '], (string) $name)));
-            $value = strtolower(trim(str_replace([',', ':'], ['', ' '], (string) $value)));
-            $name = trim(preg_replace('/\s+/', ' ', $name));
-            $value = trim(preg_replace('/\s+/', ' ', $value));
-            if ($name === '' || $value === '') {
-                continue;
+            $name = self::plain($name);
+            $value = self::plain($value);
+            if ($name !== '' && $value !== '') {
+                $pairs[$name] = $value;
             }
-            $pairs[$name] = $value;
         }
         ksort($pairs);
-
         $out = [];
         foreach ($pairs as $name => $value) {
             $out[] = $name . '=' . $value;
@@ -379,21 +294,9 @@ class SGY_Connect_Variations
         return implode('|', $out);
     }
 
-    /** The figure to set in Woo: the server-converted value if present, else convert GYD by $fxRate. */
-    private static function store_price(array $variant, $key, $fxRate)
+    /** Surplus-GY keeps an option without commas and colons, which part one option from the next there. */
+    private static function plain($text)
     {
-        $convertedKey = $key . '_converted';
-        if (array_key_exists($convertedKey, $variant) && $variant[$convertedKey] !== null) {
-            return $variant[$convertedKey];
-        }
-        if (! isset($variant[$key]) || $variant[$key] === null || $variant[$key] === '') {
-            return null;
-        }
-        $gyd = (float) $variant[$key];
-        if ($fxRate > 0 && get_woocommerce_currency() !== 'GYD') {
-            return round($gyd * (float) $fxRate, 2);
-        }
-
-        return $gyd;
+        return trim(preg_replace('/\s+/u', ' ', mb_strtolower(str_replace([',', ':'], ['', ' '], (string) $text))));
     }
 }

@@ -1,265 +1,226 @@
-/* Surplus GY Connect — admin interactions (health check, category mapping, import wizard, force sync). */
-(function ($) {
+/* Surplus-GY Connect: the requests behind the Surplus-GY screens. Text from outside is only ever written as text. */
+(function () {
     'use strict';
+    var say = SGYConnect.say;
+    var $ = function (selector, root) { return (root || document).querySelector(selector); };
 
-    function post(action, data) {
-        return $.post(SGYConnect.ajaxUrl, $.extend({ action: action, nonce: SGYConnect.nonce }, data || {}));
-    }
-
-    // --- health check -------------------------------------------------------
-    $('#sgy-health-btn').on('click', function () {
-        var $out = $('#sgy-health-result').text('…');
-        post('sgy_connect_health').done(function (r) {
-            if (r && r.success) {
-                // Build with text nodes: the message/environment come from the remote API and must never
-                // be injected as HTML (avoids DOM XSS if the API host or a base override is hostile).
-                var $ok = $('<span>').css('color', '#15803d')
-                    .text('OK ' + (r.data.message || 'Connected') + ' (' + (r.data.environment || '') + ')');
-                $out.empty().append($ok);
+    function ask(action, data) {
+        var body = new FormData();
+        body.append('action', 'sgy_connect_' + action);
+        body.append('nonce', SGYConnect.nonce);
+        Object.keys(data || {}).forEach(function (key) {
+            if (key === 'mappings') {
+                Object.keys(data.mappings).forEach(function (slug) { body.append('mappings[' + slug + ']', data.mappings[slug]); });
             } else {
-                var $err = $('<span>').css('color', '#b91c1c')
-                    .text('x ' + ((r && r.data && r.data.message) || 'Failed'));
-                $out.empty().append($err);
+                body.append(key, data[key]);
             }
-        }).fail(function () { $out.html('<span style="color:#b91c1c">Request failed</span>'); });
+        });
+        return fetch(SGYConnect.url, { method: 'POST', credentials: 'same-origin', body: body })
+            .then(function (r) { return r.json(); }, function () { throw new Error(say.offline); })
+            .then(function (r) {
+                if (!r || !r.success) { throw new Error((r && r.data && r.data.message) || say.offline); }
+                return r.data || {};
+            }, function (e) { throw e.message === say.offline ? e : new Error(say.offline); });
+    }
+
+    function tell(node, text, good) {
+        if (!node) { return; }
+        node.textContent = text;
+        node.className = 'sgy-said' + (good === true ? ' is-good' : good === false ? ' is-bad' : '');
+    }
+    function fill(text) {
+        var values = [].slice.call(arguments, 1);
+        return text.replace(/%(?:(\d)\$)?s/g, function (_, n) { return values[n ? n - 1 : 0]; });
+    }
+    function make(tag, text, className) {
+        var node = document.createElement(tag);
+        if (text !== undefined && text !== null) { node.textContent = text; }
+        if (className) { node.className = className; }
+        return node;
+    }
+
+    // ── buttons that ask one thing ──────────────────────────────────────────
+    document.querySelectorAll('[data-sgy]').forEach(function (button) {
+        button.addEventListener('click', function () {
+            if (button.dataset.ask && !window.confirm(say[button.dataset.ask])) { return; }
+            var out = $('.sgy-said', button.closest('section, form'));
+            var data = {};
+            if (button.dataset.sgy === 'mappings') {
+                data.mappings = {};
+                document.querySelectorAll('#sgy-mappings select').forEach(function (s) { data.mappings[s.dataset.slug] = s.value || 0; });
+            }
+            button.disabled = true;
+            tell(out, '…');
+            ask(button.dataset.sgy, data).then(function (r) {
+                tell(out, r.message || say.saved, true);
+                if (button.dataset.sgy === 'disconnect' || button.dataset.sgy === 'check_all') { location.reload(); }
+            }).catch(function (e) { tell(out, e.message, false); }).then(function () { button.disabled = false; });
+        });
     });
 
-    // --- category mappings --------------------------------------------------
-    $('#sgy-save-mappings').on('click', function () {
-        var mappings = {};
-        $('.sgy-cat-map').each(function () {
-            var v = $(this).val();
-            if (v) { mappings[$(this).data('source')] = v; }
+    // ── connecting ──────────────────────────────────────────────────────────
+    var connect = $('#sgy-connect-form');
+    if (connect) {
+        connect.addEventListener('submit', function (e) {
+            e.preventDefault();
+            var out = $('.sgy-said', connect), button = $('button', connect);
+            button.disabled = true;
+            tell(out, say.connecting);
+            ask('connect', { key: connect.key.value.trim(), secret: connect.secret.value.trim() }).then(function (r) {
+                tell(out, r.message, true);
+                setTimeout(function () { location.href = location.pathname + '?page=sgy-connect'; }, 1200);
+            }).catch(function (e) { tell(out, e.message, false); button.disabled = false; });
         });
-        var $out = $('#sgy-mappings-result').text('…');
-        post('sgy_connect_save_mappings', { mappings: mappings }).done(function (r) {
-            $out.empty().append(r && r.success
-                ? $('<span>').css('color', '#15803d').text('✔ Saved ' + (r.data.saved || 0) + ' mappings')
-                : $('<span>').css('color', '#b91c1c').text('✗ ' + ((r && r.data && r.data.message) || 'Failed')));
-        });
-    });
+    }
+    var vat = $('#sgy-vat');
+    if (vat) {
+        var rate = function () { $('.sgy-vat-rate').hidden = vat.value !== '1'; };
+        vat.addEventListener('change', rate);
+        rate();
+    }
 
-    // --- import wizard ------------------------------------------------------
-    var importing = false;
-    function runImport(offset) {
-        post('sgy_connect_import', { offset: offset, limit: 20 }).done(function (r) {
-            if (!r || !r.success) {
-                $('#sgy-import-status').html('<span style="color:#b91c1c">Import failed</span>');
-                importing = false;
-                return;
+    /** Follow a job that runs in the background, from the moment the page opens. */
+    function follow(box, name, parts) {
+        var bar = $('progress', box), out = $('.sgy-said', box), timer = null;
+        function show(job) {
+            var running = job.status === 'running';
+            bar.parentNode.hidden = !running;
+            bar.max = job.total || 1;
+            bar.value = job.done || 0;
+            parts.start.hidden = running;
+            parts.stop.hidden = !running;
+            if (parts.resume) { parts.resume.hidden = job.status !== 'stopped'; }
+            if (running) {
+                tell(out, fill(say.progress, job.done || 0, job.total || '…'));
+            } else if (job.status !== 'idle') {
+                tell(out, (job.status === 'stopped' ? (job.message || say.stopped) + ' ' : '') + parts.end(job), job.status === 'done' && !job.failed);
             }
-            var d = r.data;
-            var pct = d.total ? Math.min(100, Math.round((d.offset / d.total) * 100)) : 100;
-            $('#sgy-progress-bar').css('width', pct + '%').text(pct + '%');
-            summarise(d.results);
-            if (!d.done) {
-                runImport(d.offset);
-            } else {
-                importing = false;
-                $('#sgy-import-status').html('<span style="color:#15803d">' + SGYConnect.i18n.done + '</span>');
-                $('#sgy-import-btn').prop('disabled', false);
-            }
-        }).fail(function () {
-            $('#sgy-import-status').html('<span style="color:#b91c1c">Request failed</span>');
-            importing = false;
+            clearTimeout(timer);
+            if (running) { timer = setTimeout(look, 3000); }
+        }
+        function look() {
+            ask(name + '_progress').then(function (job) { show(job); if (job.status !== 'running' && parts.after) { parts.after(job); } })
+                .catch(function (e) { tell(out, e.message, false); timer = setTimeout(look, 15000); });
+        }
+        function press(button, action, confirmation) {
+            if (!button) { return; }
+            button.addEventListener('click', function () {
+                if (confirmation && !window.confirm(confirmation)) { return; }
+                button.disabled = true;
+                ask(name + '_' + action).then(show).catch(function (e) { tell(out, e.message, false); }).then(function () { button.disabled = false; });
+            });
+        }
+        press(parts.start, 'start', parts.confirm);
+        press(parts.stop, 'stop');
+        press(parts.resume, 'resume');
+        show(JSON.parse(box.dataset.job));
+    }
+
+    var send = $('#sgy-send');
+    if (send) {
+        follow(send, 'send', {
+            start: $('#sgy-send-start'), stop: $('#sgy-send-stop'), resume: $('#sgy-send-resume'),
+            end: function (j) { return fill(say.sent, j.created || 0, j.updated_rows || 0, j.matched || 0, j.left_out || 0, j.failed || 0); },
+            after: function (j) { if (j.left_out || j.failed || j.created) { location.reload(); } }
         });
     }
 
-    var created = 0, updated = 0, errored = 0;
-    function summarise(results) {
-        (results || []).forEach(function (row) {
-            if (row.result === 'created') { created++; }
-            else if (row.result === 'updated') { updated++; }
-            else if (row.result === 'error') { errored++; }
-        });
-        $('#sgy-import-summary').html(
-            '<strong>Created:</strong> ' + created + ' &nbsp; ' +
-            '<strong>Updated:</strong> ' + updated + ' &nbsp; ' +
-            '<strong>Errors:</strong> ' + errored
-        );
+    // ── bringing products in ────────────────────────────────────────────────
+    var box = $('#sgy-import');
+    if (!box) { return; }
+    var grid = $('#sgy-grid'), pager = $('#sgy-pager'), form = $('#sgy-filters'), chosen = $('#sgy-chosen'), page = 1, listed = false;
+
+    follow(box, 'all', {
+        start: $('#sgy-all-start'), stop: $('#sgy-all-stop'), confirm: say.bringAll,
+        end: function (j) {
+            var notes = $('#sgy-notes');
+            notes.textContent = '';
+            (j.notes || []).forEach(function (n) { notes.appendChild(make('li', n)); });
+            return fill(say.brought, j.created || 0, j.matched || 0, j.skipped || 0, j.failed || 0);
+        },
+        after: function () { load(); }
+    });
+
+    function price(row) {
+        var converted = row.store_currency && row.price_converted !== null && row.price_converted !== undefined;
+        return converted ? row.store_currency + ' ' + row.price_converted : 'GYD ' + Number(row.price || 0).toLocaleString();
     }
-
-    $('#sgy-import-btn').on('click', function () {
-        if (importing) { return; }
-        importing = true; created = 0; updated = 0; errored = 0;
-        $(this).prop('disabled', true);
-        $('#sgy-import-progress').show();
-        $('#sgy-import-status').html(SGYConnect.i18n.importing);
-        runImport(0);
+    function card(row) {
+        var article = make('article'), button, out;
+        article.row = row;
+        if (!row.from_here) {
+            var tick = make('input');
+            tick.type = 'checkbox';
+            tick.setAttribute('aria-label', fill(say.choose, row.title));
+            tick.addEventListener('change', count);
+            article.appendChild(tick);
+        }
+        var picture = row.images && row.images[0] ? make('img') : make('div', null, 'sgy-blank');
+        if (picture.tagName === 'IMG') { picture.src = row.images[0]; picture.alt = ''; picture.loading = 'lazy'; }
+        article.appendChild(picture);
+        article.appendChild(make('h3', row.title));
+        article.appendChild(make('p', price(row), 'sgy-price'));
+        article.appendChild(make('p', (row.category_title ? row.category_title + ', ' : '') + (row.stock >= 999990 ? say.always : fill(say.stock, row.stock))));
+        var foot = make('footer');
+        if (row.from_here) {
+            foot.appendChild(make('span', say.here, 'sgy-tag sgy-good'));
+        } else {
+            button = make('button', row.here ? say.again : say.bring, 'button');
+            button.type = 'button';
+            button.addEventListener('click', function () { bring(article); });
+            foot.appendChild(button);
+        }
+        out = make('p', '', 'sgy-said');
+        out.style.margin = '8px 0 0';
+        foot.appendChild(out);
+        article.appendChild(foot);
+        return article;
+    }
+    function count() {
+        var n = grid.querySelectorAll('input:checked').length;
+        chosen.disabled = !n;
+        if (n) { chosen.textContent = fill(say.chosen, n); }
+    }
+    function bring(article) {
+        var out = $('.sgy-said', article), button = $('button', article);
+        button.disabled = true;
+        tell(out, say.busy);
+        return ask('bring_in', { row: JSON.stringify(article.row) }).then(function (r) {
+            tell(out, r.message || say.done, !r.message);
+            var tick = $('input', article);
+            if (tick) { tick.checked = false; count(); }
+        }).catch(function (e) { tell(out, e.message, false); }).then(function () { button.disabled = false; });
+    }
+    chosen.addEventListener('click', function () {
+        var list = [].slice.call(grid.querySelectorAll('input:checked')).map(function (t) { return t.closest('article'); });
+        chosen.disabled = true;
+        list.reduce(function (before, one) { return before.then(function () { return bring(one); }); }, Promise.resolve()).then(count);
     });
-
-    // --- force sync ---------------------------------------------------------
-    $('#sgy-force-sync').on('click', function () {
-        var $out = $('#sgy-force-result').text('…');
-        post('sgy_connect_force_sync').done(function (r) {
-            $out.html(r && r.success
-                ? '<span style="color:#15803d">✔ Recomputed</span>'
-                : '<span style="color:#b91c1c">✗ Failed</span>');
-            if (r && r.success) { setTimeout(function () { location.reload(); }, 800); }
-        });
-    });
-
-    // --- Import from Surplus screen -----------------------------------------
-    (function () {
-        var $list = $('#sgy-surplus-list');
-        if (!$list.length) { return; }
-        var page = 1, search = '', category = '0', sort = 'newest', categoriesLoaded = false;
-
-        // Escapes for text AND for a quoted attribute: & < > " and ' all become entities. The old
-        // version serialised through innerHTML, which leaves quotes alone, so an image URL or category
-        // id containing a double quote could break out of src="..." or value="..." and run script.
-        function esc(s) {
-            return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (ch) {
-                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
-            });
-        }
-
-        function fillCategories(cats) {
-            if (categoriesLoaded || !cats || !cats.length) { return; }
-            var $sel = $('#sgy-surplus-category');
-            if (!$sel.length) { return; }
-            cats.forEach(function (c) { $sel.append('<option value="' + esc(c.id) + '">' + esc(c.name) + ' (' + esc(c.count) + ')</option>'); });
-            categoriesLoaded = true;
-        }
-
-        function money(row) {
-            if (row.store_currency && row.price_converted !== null && row.price_converted !== undefined) {
-                return esc(row.store_currency + ' ' + row.price_converted) + ' <span class="sgy-gyd">(GYD ' + esc(row.price) + ')</span>';
+    function load() {
+        grid.setAttribute('aria-busy', 'true');
+        ask('fetch', { page: page, search: form.search.value, category: form.category.value, sort: form.sort.value }).then(function (d) {
+            if (!listed && d.categories) {
+                d.categories.forEach(function (c) { var o = make('option', c.name + ' (' + c.count + ')'); o.value = c.id; form.category.appendChild(o); });
+                listed = true;
             }
-            return 'GYD ' + esc(row.price);
-        }
-
-        function card(row) {
-            var img = (row.images && row.images[0]) ? '<img src="' + esc(row.images[0]) + '" alt="">' : '<div class="sgy-noimg"></div>';
-            var badge = row.in_woo ? '<span class="sgy-badge sgy-badge-live">In your store</span>' : '';
-            var label = row.in_woo ? 'Re-import' : 'Import';
-            var cls = row.in_woo ? 'button' : 'button button-primary';
-            var $c = $('<div class="sgy-surplus-card"></div>').data('row', row);
-            $c.html(
-                '<label class="sgy-card-check"><input type="checkbox" class="sgy-surplus-cb"></label>' +
-                '<div class="sgy-surplus-thumb">' + img + '</div>' +
-                '<div class="sgy-surplus-meta"><strong>' + esc(row.title) + '</strong>' +
-                '<div class="sgy-surplus-price">' + money(row) + '</div>' +
-                '<div class="sgy-surplus-sub">' + esc(row.category_title || '—') + ' · Stock ' + esc(row.stock) + '</div>' +
-                badge + '</div>' +
-                '<div class="sgy-surplus-actions"><button class="' + cls + ' sgy-surplus-import">' + label + '</button> <span class="sgy-surplus-status"></span></div>'
-            );
-            return $c;
-        }
-
-        function updateSelected() {
-            var n = $list.find('.sgy-surplus-cb:checked').length;
-            $('#sgy-surplus-import-selected').prop('disabled', n === 0).text(n ? 'Import selected (' + n + ')' : 'Import selected');
-        }
-
-        function renderPager(d) {
-            var $p = $('#sgy-surplus-pager').empty();
-            if (!d || d.last_page <= 1) { return; }
-            var last = d.last_page, cur = d.page;
-            function btn(lbl, target, opts) {
-                opts = opts || {};
-                var $b = $('<button class="button sgy-page-btn' + (opts.active ? ' button-primary' : '') + '">' + lbl + '</button>');
-                if (opts.disabled) { $b.prop('disabled', true); }
-                else if (!opts.active) { $b.on('click', function () { page = target; load(); window.scrollTo(0, 0); }); }
-                return $b;
+            grid.textContent = '';
+            (d.products || []).forEach(function (row) { grid.appendChild(card(row)); });
+            if (!d.products || !d.products.length) { grid.appendChild(make('p', say.none)); }
+            pager.textContent = '';
+            if (d.last_page > 1) {
+                [[say.previous, -1], [null, 0], [say.next, 1]].forEach(function (b) {
+                    if (!b[1]) { pager.appendChild(make('span', fill(say.page, d.page, d.last_page))); return; }
+                    var button = make('button', b[0], 'button');
+                    button.type = 'button';
+                    button.disabled = d.page + b[1] < 1 || d.page + b[1] > d.last_page;
+                    button.addEventListener('click', function () { page = d.page + b[1]; load(); form.scrollIntoView(); });
+                    pager.appendChild(button);
+                });
             }
-            $p.append(btn('‹', cur - 1, { disabled: cur <= 1 })).append(' ');
-            var start = Math.max(1, cur - 2), end = Math.min(last, cur + 2);
-            if (start > 1) { $p.append(btn('1', 1)).append(' '); if (start > 2) { $p.append('<span class="sgy-page-info">…</span> '); } }
-            for (var pnum = start; pnum <= end; pnum++) { $p.append(btn(String(pnum), pnum, { active: pnum === cur })).append(' '); }
-            if (end < last) { if (end < last - 1) { $p.append('<span class="sgy-page-info">…</span> '); } $p.append(btn(String(last), last)).append(' '); }
-            $p.append(btn('›', cur + 1, { disabled: cur >= last }));
-            $p.append(' <span class="sgy-page-info">' + esc(d.total) + ' products</span>');
-        }
-
-        function load() {
-            $list.html('<p class="sgy-loading">Loading your Surplus products…</p>');
-            $('#sgy-surplus-checkall').prop('checked', false);
-            post('sgy_connect_surplus_fetch', { page: page, search: search, category: category, sort: sort }).done(function (r) {
-                if (!r || !r.success) { $list.html('<div class="notice notice-error inline"><p>' + esc(r && r.data && r.data.message) + '</p></div>'); return; }
-                var d = r.data;
-                fillCategories(d.categories);
-                var $fx = $('#sgy-surplus-fxnote');
-                if (d.fx_note) { $fx.find('p').text(d.fx_note); $fx.show(); } else { $fx.hide(); }
-                $list.empty();
-                if (!d.products || !d.products.length) { $list.html('<p class="sgy-empty">No products found.</p>'); }
-                else { d.products.forEach(function (row) { $list.append(card(row)); }); }
-                renderPager(d);
-                updateSelected();
-            });
-        }
-
-        function importRow($card, cb) {
-            var row = $card.data('row');
-            var $status = $card.find('.sgy-surplus-status').text('Importing…');
-            var $btn = $card.find('.sgy-surplus-import').prop('disabled', true);
-            post('sgy_connect_surplus_import', { row: JSON.stringify(row) }).done(function (r) {
-                $btn.prop('disabled', false);
-                if (r && r.success && r.data && r.data.result === 'skipped') { $status.text('Skipped: not supported in WooCommerce'); $card.find('.sgy-surplus-cb').prop('checked', false); }
-                else if (r && r.success) { $status.text('Done'); $btn.text('Re-import').removeClass('button-primary'); $card.find('.sgy-surplus-cb').prop('checked', false); }
-                else { $status.text((r && r.data && r.data.message) || 'Failed'); }
-                if (cb) { cb(); }
-            });
-        }
-
-        $(document).on('click', '.sgy-surplus-import', function () { importRow($(this).closest('.sgy-surplus-card')); });
-        $(document).on('change', '.sgy-surplus-cb', updateSelected);
-        $('#sgy-surplus-checkall').on('change', function () { $list.find('.sgy-surplus-cb').prop('checked', this.checked); updateSelected(); });
-        $('#sgy-surplus-search-btn').on('click', function () { search = $('#sgy-surplus-search').val(); page = 1; load(); });
-        $('#sgy-surplus-search').on('keydown', function (e) { if (e.which === 13) { e.preventDefault(); search = $(this).val(); page = 1; load(); } });
-        $('#sgy-surplus-category').on('change', function () { category = $(this).val(); page = 1; load(); });
-        $('#sgy-surplus-sort').on('change', function () { sort = $(this).val(); page = 1; load(); });
-
-        // Import selected (this page): sequential, so a modest batch is reliable in the browser.
-        $('#sgy-surplus-import-selected').on('click', function () {
-            var $cards = $list.find('.sgy-surplus-cb:checked').closest('.sgy-surplus-card').toArray(), i = 0;
-            var $btn = $(this).prop('disabled', true);
-            (function next() {
-                if (i >= $cards.length) { $btn.prop('disabled', false); updateSelected(); return; }
-                importRow($($cards[i]), function () { i++; next(); });
-            })();
-        });
-
-        // Import ALL: hands off to the background (Action Scheduler) job on the server so thousands of
-        // products import reliably without the browser tab or a single request having to stay alive.
-        var pollTimer = null;
-        $('#sgy-surplus-import-all').on('click', function () {
-            if (!window.confirm('Import ALL your Surplus products into WooCommerce? This runs in the background and can handle thousands — you can leave this page.')) { return; }
-            var $btn = $(this).prop('disabled', true);
-            $('#sgy-surplus-bulk-status').text('Starting…');
-            post('sgy_connect_bulk_start').done(function (r) {
-                $btn.prop('disabled', false);
-                if (!r || !r.success) { $('#sgy-surplus-bulk-status').text((r && r.data && r.data.message) || 'Could not start.'); return; }
-                $('#sgy-surplus-bulk-status').text('');
-                $('#sgy-surplus-bulkprogress').show();
-                startPoll();
-            });
-        });
-        $('#sgy-surplus-bulk-cancel').on('click', function () { post('sgy_connect_bulk_cancel').done(function () { $('#sgy-bulk-text').text('Stopping…'); }); });
-
-        function startPoll() { if (pollTimer) { clearInterval(pollTimer); } poll(); pollTimer = setInterval(poll, 3000); }
-        function poll() {
-            post('sgy_connect_bulk_progress').done(function (r) {
-                if (!r || !r.success) { return; }
-                var j = r.data || {};
-                if (j.status === 'idle') { $('#sgy-surplus-bulkprogress').hide(); if (pollTimer) { clearInterval(pollTimer); } return; }
-                var total = j.total || 0, done = (j.done || 0) + (j.errors || 0);
-                var pct = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
-                $('#sgy-bulk-bar').css('width', pct + '%');
-                var txt = 'Imported ' + Math.min(j.done || 0, total) + ' of ' + total + (j.errors ? ' (' + j.errors + ' skipped)' : '');
-                if (j.status === 'done') { txt += ' — all done.'; if (pollTimer) { clearInterval(pollTimer); } load(); }
-                else if (j.status === 'cancelled') { txt = 'Import stopped.'; if (pollTimer) { clearInterval(pollTimer); } }
-                else if (j.status === 'failed') { txt = j.message || 'Import stopped after repeated errors.'; if (pollTimer) { clearInterval(pollTimer); } }
-                else { txt += '…'; }
-                $('#sgy-bulk-text').text(txt);
-            });
-        }
-
-        // Resume the progress view if a bulk import is already running when the page opens.
-        post('sgy_connect_bulk_progress').done(function (r) {
-            if (r && r.success && r.data && r.data.status === 'running') { $('#sgy-surplus-bulkprogress').show(); startPoll(); }
-        });
-
-        load();
-    })();
-})(jQuery);
+            count();
+        }).catch(function (e) { grid.textContent = ''; var p = make('p'); tell(p, e.message, false); grid.appendChild(p); }).then(function () { grid.setAttribute('aria-busy', 'false'); });
+    }
+    form.addEventListener('submit', function (e) { e.preventDefault(); page = 1; load(); });
+    [form.category, form.sort].forEach(function (s) { s.addEventListener('change', function () { page = 1; load(); }); });
+    load();
+})();

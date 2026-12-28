@@ -1,132 +1,89 @@
-/* =========================================================================
-   Surplus GY Connect — admin styling (rebranded).
-   Brand: CTA orange #D9531A, accent #F26522, navy #0B1733, on a clean white canvas.
-   ========================================================================= */
+/* Surplus-GY Connect. Colours of the Surplus-GY dashboards: navy #0B1733, action orange #C24E14, accent #F26522. */
+.sgy { --navy: #0B1733; --action: #C24E14; --line: #DDE2EA; --soft: #F5F7FA; --text: #3C4658; max-width: 1080px; color: var(--text); font-size: 14px; }
+.sgy *, .sgy *::before { box-sizing: border-box; }
 
-/* A clean white canvas for our pages (WP admin is greyish by default). */
-.toplevel_page_sgy-connect #wpcontent,
-[class*="sgy-connect_page"] #wpcontent { background: #ffffff; }
+.sgy-top { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 28px; margin: 18px 0 20px; padding: 14px 20px; background: #fff; border: 1px solid var(--line); border-radius: 12px; }
+.sgy-top img { display: block; height: 34px; width: auto; }
+.sgy-top nav { display: flex; flex-wrap: wrap; gap: 4px; }
+.sgy-top nav a { padding: 8px 12px; border-radius: 8px; color: var(--text); font-weight: 600; text-decoration: none; }
+.sgy-top nav a:hover { background: var(--soft); color: var(--navy); }
+.sgy-top nav a[aria-current] { background: var(--navy); color: #fff; }
+.sgy-top .sgy-tag { margin-left: auto; }
 
-.sgy-connect { max-width: 1180px; }
-.sgy-connect * { box-sizing: border-box; }
+.sgy-card { margin: 0 0 16px; padding: 22px 24px; background: #fff; border: 1px solid var(--line); border-radius: 12px; }
+.sgy h2 { margin: 0 0 8px; color: var(--navy); font-size: 18px; line-height: 1.3; }
+.sgy p, .sgy li, .sgy td, .sgy th { font-size: 14px; line-height: 1.55; }
+.sgy p { max-width: 74ch; }
+.sgy-small { margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--line); color: #586174; }
+.sgy p.sgy-small { font-size: 13px; }
+.sgy a { color: #0B4F9E; }
+.sgy .button-primary { background: var(--action); border-color: var(--action); color: #fff; }
+.sgy .button-primary:hover, .sgy .button-primary:focus { background: #A33F0D; border-color: #A33F0D; color: #fff; }
+.sgy .button:focus-visible, .sgy a:focus-visible, .sgy select:focus-visible, .sgy input:focus-visible { outline: 2px solid var(--navy); outline-offset: 2px; box-shadow: none; }
+.sgy .sgy-danger { border-color: #B42318; color: #B42318; }
+.sgy-start { padding: 32px 28px; background: linear-gradient(120deg, #fff 55%, #FFF1E9); }
+.sgy-start h2 { font-size: 24px; }
+.sgy-start .button { margin: 6px 8px 0 0; }
 
-/* ---- Branded top bar (on every plugin page) ---- */
-.sgy-topbar {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    background: #ffffff;
-    border: 1px solid #e6e9f0;
-    border-radius: 14px;
-    padding: 14px 20px;
-    margin: 16px 0 22px;
-    box-shadow: 0 2px 12px rgba(11, 23, 51, 0.05);
+.sgy-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 0 0 16px; padding: 0; list-style: none; }
+.sgy-figures li { margin: 0; }
+.sgy-figures a { display: block; padding: 16px 18px; background: #fff; border: 1px solid var(--line); border-top: 4px solid currentColor; border-radius: 12px; color: inherit; text-decoration: none; }
+.sgy-figures a:hover { background: var(--soft); }
+.sgy-figures strong { display: block; color: var(--navy); font-size: 30px; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.sgy-figures span { color: var(--text); font-weight: 600; }
+
+.sgy-good { color: #14713B; } .sgy-wait { color: #1D4F9C; } .sgy-warn { color: #92500A; } .sgy-bad { color: #B42318; } .sgy-none { color: #586174; }
+.sgy-tag { display: inline-block; padding: 3px 9px; border-radius: 6px; background: #EEF1F5; font-size: 12px; font-weight: 600; line-height: 1.4; white-space: nowrap; }
+.sgy-tag.sgy-good { background: #E4F5EA; } .sgy-tag.sgy-wait { background: #E6EFFB; } .sgy-tag.sgy-warn { background: #FDF0DA; } .sgy-tag.sgy-bad { background: #FCE9E7; }
+
+.sgy-facts { width: 100%; border-collapse: collapse; }
+.sgy-facts th { width: 200px; padding: 10px 16px 10px 0; color: var(--navy); text-align: left; vertical-align: top; }
+.sgy-facts td { padding: 10px 0; }
+.sgy-facts tr + tr > * { border-top: 1px solid var(--line); }
+.sgy-table { width: 100%; border-collapse: collapse; }
+.sgy-table th { padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); color: #586174; text-align: left; font-size: 13px; }
+.sgy-table td { padding: 10px 12px 10px 0; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+.sgy-table small { color: #586174; }
+.sgy-table select { width: 100%; max-width: 380px; }
+.sgy-list { margin: 0; } .sgy-list li { padding: 6px 0; margin: 0; } .sgy-list span { color: #586174; }
+.sgy-steps { margin: 0 0 16px 18px; }
+.sgy-foot { margin: 4px; }
+
+.sgy-card label { display: block; margin-bottom: 4px; color: var(--navy); font-weight: 600; }
+.sgy-card td label, .sgy-tick label { display: inline; font-weight: 500; }
+.sgy-card form p, form.sgy-card p { margin: 0 0 14px; }
+.sgy-card .regular-text, .sgy-card form select, form.sgy-card select { width: 100%; max-width: 400px; min-height: 38px; }
+.sgy-vat-rate { margin-left: 8px; white-space: nowrap; }
+.sgy details summary { margin: 14px 0; color: #0B4F9E; cursor: pointer; }
+.sgy-said { font-weight: 600; } .sgy-said.is-good { color: #14713B; } .sgy-said.is-bad { color: #B42318; }
+.sgy-progress progress { width: 100%; max-width: 560px; height: 10px; accent-color: #F26522; }
+
+.sgy-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.sgy-filters input[type=search] { flex: 1 1 260px; max-width: 360px; }
+.sgy-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 14px; }
+.sgy-grid article { display: flex; flex-direction: column; background: #fff; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; position: relative; }
+.sgy-grid img, .sgy-grid .sgy-blank { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: var(--soft); }
+.sgy-grid input[type=checkbox] { position: absolute; top: 10px; left: 10px; width: 22px; height: 22px; margin: 0; }
+.sgy-grid input[type=checkbox]::before { margin: 0; width: 20px; height: 20px; }
+.sgy-grid h3 { margin: 12px 14px 4px; color: var(--navy); font-size: 14px; line-height: 1.35; }
+.sgy-grid p { margin: 0 14px 6px; font-size: 13px; }
+.sgy-grid .sgy-price { color: var(--navy); font-size: 15px; font-weight: 700; }
+.sgy-grid footer { margin-top: auto; padding: 10px 14px 14px; }
+.sgy-pager { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 20px 0; }
+
+/* In a product and in the list of products */
+#woocommerce-product-data ul.wc-tabs li.sgy_options a::before { content: "\f513"; font-family: dashicons; }
+.sgy-standing ul { margin: 0 12px 12px 162px; padding-left: 18px; list-style: disc; }
+.sgy-standing li { margin: 0 0 4px; }
+.sgy-standing .form-field { margin-bottom: 4px; }
+.fixed .column-sgy { width: 130px; }
+
+@media (max-width: 782px) {
+    .sgy { font-size: 16px; }
+    .sgy-card { padding: 18px 16px; }
+    .sgy-facts th, .sgy-facts td { display: block; width: auto; padding: 4px 0; border: 0; }
+    .sgy-facts th { padding-top: 12px; }
+    .sgy-table thead { display: none; } .sgy-table tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--line); } .sgy-table td { display: block; padding: 3px 0; border: 0; }
+    .sgy-standing ul { margin-left: 12px; }
+    .sgy-top nav a { padding: 11px 12px; }
 }
-.sgy-brand { display: flex; align-items: center; gap: 12px; }
-.sgy-logo-img { height: 34px; width: auto; display: block; }
-.sgy-logo-divider { width: 1px; height: 24px; background: #e0e4ec; display: inline-block; }
-.sgy-logo-tag { font-size: 13px; font-weight: 600; color: #8b94a7; text-transform: uppercase; letter-spacing: 1.5px; }
-.sgy-topbar .sgy-badge { margin-left: auto; }
-
-/* ---- Headings / text ---- */
-.sgy-connect h1 { font-size: 22px; font-weight: 700; color: #0B1733; margin: 0 0 6px; padding: 0; }
-.sgy-connect h2 { font-size: 16px; font-weight: 700; color: #0B1733; }
-.sgy-connect .description { color: #5b6472; font-size: 14px; line-height: 1.55; }
-
-/* ---- Badges ---- */
-.sgy-badge {
-    display: inline-block;
-    padding: 3px 12px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.4px;
-}
-.sgy-badge-live { background: #E7F4EA; color: #15803d; }
-.sgy-badge-staging { background: #FEF3C7; color: #b45309; }
-
-/* ---- Progress bar ---- */
-.sgy-progress { height: 10px; background: #eef1f6; border-radius: 999px; overflow: hidden; }
-.sgy-progress-bar { height: 100%; width: 0; background: linear-gradient(90deg, #F26522, #D9531A); border-radius: 999px; transition: width 0.3s ease; }
-
-/* ---- Primary buttons in brand orange ---- */
-.sgy-connect .button-primary,
-.sgy-connect .button.button-primary {
-    background: #D9531A;
-    border-color: #C24E14;
-    color: #fff;
-    box-shadow: none;
-    text-shadow: none;
-}
-.sgy-connect .button-primary:hover,
-.sgy-connect .button.button-primary:hover { background: #C24E14; border-color: #C24E14; color: #fff; }
-.sgy-connect .button { border-radius: 7px; }
-
-/* ---- Cards / panels ---- */
-.sgy-card,
-.filter-outer.box {
-    background: #fff;
-    border: 1px solid #e6e9f0;
-    border-radius: 12px;
-    padding: 18px 20px;
-    box-shadow: 0 1px 8px rgba(11, 23, 51, 0.04);
-}
-
-/* ---- Connect (settings) form ---- */
-.sgy-connect .form-table th { color: #0B1733; }
-
-/* ---- Onboarding dashboard ---- */
-.sgy-onboard { list-style: none; margin: 18px 0; padding: 0; max-width: 780px; }
-.sgy-step { display: flex; gap: 14px; align-items: flex-start; background: #fff; border: 1px solid #e6e9f0; border-radius: 12px; padding: 18px 20px; margin-bottom: 12px; box-shadow: 0 1px 8px rgba(11, 23, 51, 0.04); }
-.sgy-step.is-done { border-color: #bbf7d0; background: #fbfffc; }
-.sgy-step-num { flex: 0 0 auto; width: 30px; height: 30px; border-radius: 50%; background: #0B1733; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; }
-.sgy-step.is-done .sgy-step-num { background: #16a34a; }
-.sgy-step-body strong { color: #0B1733; font-size: 15px; }
-.sgy-step-body p { margin: 4px 0 12px; color: #5b6472; }
-.sgy-sync-note { margin-top: 16px; color: #15803d; font-weight: 600; }
-.sgy-sync-note .dashicons { vertical-align: middle; }
-/* The one-way-sync warning. The wording already says "One-way sync only", so the colour and the icon
-   are reinforcement rather than the message: a reader who sees neither still gets the meaning. */
-.sgy-sync-note--warn { color: #92400e; background: #FFF6F0; border-left: 4px solid #D9531A; padding: 12px 14px; border-radius: 8px; font-weight: 500; }
-.sgy-sync-note--warn .button { margin-top: 8px; }
-
-/* ---- Import from Surplus ---- */
-.sgy-surplus-toolbar { margin: 14px 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.sgy-surplus-toolbar .sgy-filter { min-width: 170px; height: 30px; border-radius: 7px; }
-.sgy-surplus-bulkbar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; background: #fff; border: 1px solid #e6e9f0; border-radius: 10px; padding: 12px 16px; margin-bottom: 14px; box-shadow: 0 1px 8px rgba(11, 23, 51, 0.04); }
-.sgy-checkall { font-weight: 600; color: #0B1733; }
-.sgy-checkall input { margin-right: 4px; }
-.sgy-surplus-bulkbar #sgy-surplus-bulk-status { color: #5b6472; }
-.sgy-bulkprogress { background: #fff; border: 1px solid #e6e9f0; border-radius: 10px; padding: 16px; margin-bottom: 14px; box-shadow: 0 1px 8px rgba(11, 23, 51, 0.04); }
-.sgy-bulkprogress p { margin: 8px 0 10px; color: #0B1733; font-weight: 600; }
-
-.sgy-surplus-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; margin-top: 10px; }
-.sgy-surplus-card { position: relative; background: #fff; border: 1px solid #e6e9f0; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 1px 8px rgba(11, 23, 51, 0.04); transition: box-shadow 0.15s ease; }
-.sgy-surplus-card:hover { box-shadow: 0 6px 18px rgba(11, 23, 51, 0.10); }
-.sgy-card-check { position: absolute; top: 8px; left: 8px; z-index: 2; background: rgba(255, 255, 255, 0.92); border-radius: 5px; padding: 2px 4px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12); }
-.sgy-surplus-thumb { height: 160px; background: #f4f6fa; display: flex; align-items: center; justify-content: center; }
-.sgy-surplus-thumb img { max-width: 100%; max-height: 160px; object-fit: cover; }
-.sgy-noimg { width: 100%; height: 100%; background: #f4f6fa; }
-.sgy-surplus-meta { padding: 12px 14px; flex: 1 1 auto; }
-.sgy-surplus-meta strong { display: block; font-size: 13px; line-height: 1.35; color: #1c2942; }
-.sgy-surplus-price { color: #D9531A; font-weight: 700; margin: 6px 0 2px; }
-.sgy-gyd { color: #94a3b8; font-weight: 400; font-size: 11px; }
-.sgy-surplus-sub { color: #64748b; font-size: 12px; }
-.sgy-surplus-actions { padding: 12px 14px; border-top: 1px solid #f1f5f9; display: flex; align-items: center; gap: 8px; }
-.sgy-surplus-status { color: #16a34a; font-size: 12px; }
-.sgy-loading, .sgy-empty { color: #5b6472; padding: 10px 0; }
-
-/* ---- Pagination ---- */
-.sgy-pager { display: flex; align-items: center; gap: 6px; justify-content: center; margin-top: 22px; flex-wrap: wrap; }
-.sgy-page-btn { border-radius: 7px !important; }
-.sgy-page-info { color: #5b6472; font-size: 13px; padding: 0 8px; font-weight: 600; }
-
-/* ---- Send to Surplus (import wizard) progress ---- */
-.sgy-summary { margin-top: 12px; color: #0B1733; }
-
-/* ---- Tables (logs) ---- */
-.sgy-connect table.widefat { border-radius: 10px; overflow: hidden; }
-
-/* ---- Product-editor Surplus block ---- */
-.sgy-general-fields.options_group { border-top: 1px solid #e6e9f0; }

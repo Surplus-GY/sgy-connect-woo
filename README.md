@@ -1,13 +1,31 @@
-# Surplus GY Connect (WooCommerce)
+# Surplus-GY Connect for WooCommerce
 
-The WooCommerce plugin half of Surplus GY Store Connect: import your WooCommerce catalogue into Surplus GY
-and keep price, stock and visibility in sync, with the outstanding-Surplus-fields checklist shown right in
-your product editor.
+Lists a WooCommerce shop's products on [Surplus-GY](https://surplusgy.com) and keeps prices, details and stock in step both ways.
 
-- Plugin source: [`sgy-connect/`](sgy-connect/)
-- Vendor install guide: [`sgy-connect/readme.txt`](sgy-connect/readme.txt)
-- Architecture + decisions: `STORE_CONNECT_BLUEPRINT.md` in the main project
-- One build serves both environments: the API key prefix (`sgy_test_` / `sgy_live_`) selects staging vs prod.
+- Features and download: <https://surplusgy.com/woocommerce>
+- Latest version: [sgy-connect.zip](https://github.com/Surplus-GY/sgy-connect-woo/releases/latest/download/sgy-connect.zip)
+- Setting it up: [VENDOR_GUIDE.md](VENDOR_GUIDE.md)
+- What it sends and to whom, and what changed: [readme.txt](sgy-connect/readme.txt)
 
-Releases are built by tagging `vX.Y.Z` (see `.github/workflows/build-release.yml`); the plugin's built-in
-updater offers the new version in every connected store's WordPress admin.
+Needs WordPress 6.2, WooCommerce 7.0 and PHP 7.4 or later, and a Surplus-GY seller account on a plan that includes Store Connect.
+
+## For developers
+
+The plugin is in [`sgy-connect/`](sgy-connect/). It has no build step.
+
+| File in `includes/` | What it does |
+|---|---|
+| `class-connection.php`, `class-client.php` | The key, signed requests, and what happens on a copied website |
+| `class-payload.php`, `class-variations.php` | A WooCommerce product as Surplus-GY takes it |
+| `class-sync.php`, `class-sender.php` | Changes, the nightly check and sending the whole shop |
+| `class-webhook.php`, `class-stock.php` | Messages from Surplus-GY and its sales |
+| `class-catalogue.php`, `class-bulk.php` | Products brought in from Surplus-GY |
+| `class-updater.php` | New versions from this repository's releases, checked against their SHA-256 file |
+
+The start of the key chooses the service: `sgy_live_` is surplusgy.com and `sgy_test_` is the test website.
+
+A release: raise the version in `sgy-connect/sgy-connect.php` and `readme.txt`, then run `scripts/build-release.sh vX.Y.Z --publish` from a clean checkout.
+
+Report a fault in [Issues](https://github.com/Surplus-GY/sgy-connect-woo/issues). Report a security weakness through [surplusgy.com/page/contact-us](https://surplusgy.com/page/contact-us), not in an issue.
+
+Licence: GPL 2.0 or later.
