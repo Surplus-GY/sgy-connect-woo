@@ -78,6 +78,7 @@ Your products and your listings stay. Everything the plugin stored in WordPress 
 * Bring in every Surplus-GY product at once. A product with the same SKU is matched, not copied.
 * A copy of your website, such as a test site, no longer changes your listings.
 * Duplicating a product no longer copies its listing.
+* A new key finds your listings again, with the sales made in between.
 * New screens, a Disconnect button, and everything the plugin stored is removed when you delete it.
 
 = 0.6.4 =
