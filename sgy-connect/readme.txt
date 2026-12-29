@@ -4,7 +4,7 @@ Tags: marketplace, woocommerce, inventory sync, multichannel, guyana
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.7.0
+Stable tag: 0.7.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -63,6 +63,9 @@ No. A price set on Surplus-GY stays until you tick Use the shop's price again on
 Your products and your listings stay. Everything the plugin stored in WordPress is deleted.
 
 == Changelog ==
+
+= 0.7.1 =
+* A stock message this version cannot use is refused, so Surplus-GY keeps it and staff see it. It used to be answered as received.
 
 = 0.7.0 =
 * Sales on Surplus-GY now come off the stock of each size or colour, and are counted once however late or often the message arrives.
