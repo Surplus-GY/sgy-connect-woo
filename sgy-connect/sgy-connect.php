@@ -3,7 +3,7 @@
  * Plugin Name:          Surplus-GY Connect
  * Plugin URI:           https://surplusgy.com/woocommerce
  * Description:          Sell your WooCommerce products on Surplus-GY, the Guyana marketplace, and keep price, details and stock in step on both sides.
- * Version:              0.7.0
+ * Version:              0.7.1
  * Requires at least:    6.2
  * Requires PHP:         7.4
  * Requires Plugins:     woocommerce
@@ -23,7 +23,7 @@ if (! defined('ABSPATH')) {
     exit; // no direct access
 }
 
-define('SGY_CONNECT_VERSION', '0.7.0');
+define('SGY_CONNECT_VERSION', '0.7.1');
 define('SGY_CONNECT_FILE', __FILE__);
 define('SGY_CONNECT_DIR', plugin_dir_path(__FILE__));
 define('SGY_CONNECT_URL', plugin_dir_url(__FILE__));
