@@ -85,6 +85,9 @@ class SGY_Connect_Stock
         $uid = substr((string) (isset($change['change_id']) ? $change['change_id'] : ''), 0, 26);
         $productId = (int) (isset($change['external_id']) ? $change['external_id'] : 0);
         $quantity = (int) (isset($change['change']) ? $change['change'] : 0);
+        if ($uid === '' && isset($change['new_stock'])) {
+            return false; // a level from a Surplus-GY older than this plugin: refused, so it is kept there and staff see it
+        }
         if ($uid === '' || ! $productId || ! $quantity) {
             return true; // nothing that can ever be made
         }
