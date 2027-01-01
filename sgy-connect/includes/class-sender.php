@@ -11,22 +11,19 @@ if (! defined('ABSPATH')) {
     exit;
 }
 
-class SGY_Connect_Sender
+class SGY_Connect_Sender extends SGY_Connect_Job
 {
     const HOOK = 'sgy_connect_send_step';
-    const JOB = 'sgy_connect_send_job';
+    const OPTION = 'sgy_connect_send_job';
     const REPORT = 'sgy_connect_send_report';
     const LOCK = 'sgy_connect_send_lock';
+    const LOCK_SECONDS = 300;
+    const RETRY_SECONDS = 20;
 
     const GROUP_SIZE = 4;
     const GROUP_BYTES = 300000;
     const GROUP_OPTIONS = 400;
     const REPORT_ROWS = 1000;
-
-    public static function register()
-    {
-        add_action(self::HOOK, [__CLASS__, 'step'], 10, 0);
-    }
 
     // ── the job ───────────────────────────────────────────────────────────────────────────────────
 
@@ -41,7 +38,7 @@ class SGY_Connect_Sender
         $total = self::count_after(0);
         $job = ['status' => $total ? 'running' : 'done', 'new_only' => $newOnly, 'total' => $total, 'after' => 0, 'done' => 0, 'size' => self::GROUP_SIZE, 'tries' => 0,
             'created' => 0, 'updated_rows' => 0, 'matched' => 0, 'left_out' => 0, 'failed' => 0, 'message' => '', 'started' => time(), 'updated' => time()];
-        update_option(self::JOB, $job, false);
+        update_option(self::OPTION, $job, false);
         if (! $newOnly) {
             update_option(self::REPORT, [], false);
             update_option(SGY_Connect_Settings::SENT_ONCE, 'yes', false);
@@ -53,7 +50,7 @@ class SGY_Connect_Sender
 
     public static function job()
     {
-        return (array) get_option(self::JOB, []) + ['status' => 'idle', 'updated' => 0, 'total' => 0, 'done' => 0, 'new_only' => false];
+        return parent::job() + ['new_only' => false];
     }
 
     /** Carry on where it stopped. */
@@ -61,74 +58,28 @@ class SGY_Connect_Sender
     {
         $job = self::job();
         if ($job['status'] === 'stopped') {
-            update_option(self::JOB, ['status' => 'running', 'message' => '', 'tries' => 0, 'updated' => time()] + $job, false);
+            update_option(self::OPTION, ['status' => 'running', 'message' => '', 'tries' => 0, 'updated' => time()] + $job, false);
             as_schedule_single_action(time(), self::HOOK, [], SGY_Connect_Sync::GROUP);
         }
     }
 
-    public static function stop($message = '')
+    protected static function may_run()
     {
-        $job = self::job();
-        if ($job['status'] === 'running') {
-            update_option(self::JOB, ['status' => 'stopped', 'message' => $message, 'updated' => time()] + $job, false);
+        if (! SGY_Connect_Connection::ready()) {
+            self::stop(__('This shop is not connected.', 'sgy-connect'));
+
+            return false;
         }
-        as_unschedule_all_actions(self::HOOK, null, SGY_Connect_Sync::GROUP);
+        if (! SGY_Connect_Connection::introduced()) {
+            self::stop(__('Surplus-GY could not be told where this shop is, which has to come first. Press Carry on in a few minutes.', 'sgy-connect'));
+
+            return false;
+        }
+
+        return true;
     }
 
-    /** The open page asks how far it is, and does the next step itself where the shop's own queue is not running. */
-    public static function progress()
-    {
-        $job = self::job();
-        if ($job['status'] === 'running' && time() - $job['updated'] > 15) {
-            self::step();
-            $job = self::job();
-        }
-
-        return $job;
-    }
-
-    public static function step()
-    {
-        $since = SGY_Connect_Claim::value(self::LOCK);
-        if ($since !== null && time() - $since > 300) {
-            SGY_Connect_Claim::release(self::LOCK);
-        }
-        if (SGY_Connect_Claim::take(self::LOCK, time()) === false) {
-            return;
-        }
-        try {
-            wp_cache_delete(self::JOB, 'options');
-            $job = self::job();
-            if ($job['status'] !== 'running') {
-                return;
-            }
-            if (! SGY_Connect_Connection::ready()) {
-                self::stop(__('This shop is not connected.', 'sgy-connect'));
-
-                return;
-            }
-            if (! SGY_Connect_Connection::introduced()) {
-                self::stop(__('Surplus-GY could not be told where this shop is, which has to come first. Press Carry on in a few minutes.', 'sgy-connect'));
-
-                return;
-            }
-            $job = self::advance($job);
-            // Stopped by the seller while this group was on its way: its results count, but nothing follows.
-            wp_cache_delete(self::JOB, 'options');
-            if (self::job()['status'] !== 'running' && $job['status'] === 'running') {
-                $job['status'] = 'stopped';
-            }
-            update_option(self::JOB, ['updated' => time()] + $job, false);
-            as_unschedule_all_actions(self::HOOK, null, SGY_Connect_Sync::GROUP);
-            if ($job['status'] === 'running') {
-                as_schedule_single_action(time() + ($job['tries'] ? 20 * $job['tries'] : 0), self::HOOK, [], SGY_Connect_Sync::GROUP);
-            }
-        } finally {
-            SGY_Connect_Claim::release(self::LOCK);
-        }
-    }
-
-    private static function advance(array $job)
+    protected static function advance(array $job)
     {
         $ids = self::ids_after($job['after'], $job['size']);
         if (! $ids) {

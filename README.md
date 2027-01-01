@@ -17,6 +17,7 @@ The plugin is in [`sgy-connect/`](sgy-connect/). It has no build step.
 |---|---|
 | `class-connection.php`, `class-client.php` | The key, signed requests, and what happens on a copied website |
 | `class-payload.php`, `class-variations.php` | A WooCommerce product as Surplus-GY takes it |
+| `class-job.php` | What the two long background jobs share: sending the shop and bringing products in |
 | `class-sync.php`, `class-sender.php` | Changes, the nightly check and sending the whole shop |
 | `class-webhook.php`, `class-stock.php` | Messages from Surplus-GY and its sales |
 | `class-catalogue.php`, `class-bulk.php` | Products brought in from Surplus-GY |

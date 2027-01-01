@@ -77,16 +77,12 @@ class SGY_Connect_Catalog_Endpoint
         if ($category > 0) {
             $taxQuery[] = ['taxonomy' => 'product_cat', 'field' => 'term_id', 'terms' => $category];
         }
-        if (count($taxQuery) > 1) {
-            $taxQuery['relation'] = 'AND';
-        }
 
         $args = [
             'post_type'      => 'product',
             'post_status'    => 'publish',
             'posts_per_page' => $perPage,
             'paged'          => $page,
-            'no_found_rows'  => false,
             'tax_query'      => $taxQuery,
         ];
         if ($search !== '') {
@@ -197,7 +193,6 @@ class SGY_Connect_Catalog_Endpoint
             case 'title_desc': $args['orderby'] = 'title'; $args['order'] = 'DESC'; break;
             case 'price_asc':  $args['orderby'] = 'meta_value_num'; $args['meta_key'] = '_price'; $args['order'] = 'ASC';  break;
             case 'price_desc': $args['orderby'] = 'meta_value_num'; $args['meta_key'] = '_price'; $args['order'] = 'DESC'; break;
-            case 'date_desc':
             default:           $args['orderby'] = 'date';  $args['order'] = 'DESC'; break;
         }
     }

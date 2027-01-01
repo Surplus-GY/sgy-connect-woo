@@ -11,14 +11,6 @@ class SGY_Connect_Settings
     const AUTO_SEND = 'sgy_connect_auto_send';
     const SENT_ONCE = 'sgy_connect_sent_once';
 
-    /** Every option the plugin writes, for uninstall.php. */
-    const ALL = [
-        'sgy_connect_key_id', 'sgy_connect_secret', 'sgy_connect_base_override', 'sgy_connect_webhook_secret', 'sgy_connect_site',
-        'sgy_connect_account', 'sgy_connect_callback', 'sgy_connect_problem', 'sgy_connect_schema_last', 'sgy_connect_fx_rate',
-        'sgy_connect_fx_currency', 'sgy_connect_fx_at', 'sgy_connect_import_job', 'sgy_connect_import_start_lock', 'sgy_connect_send_job',
-        'sgy_connect_send_report', 'sgy_connect_check', 'sgy_connect_db', self::DEFAULTS, self::AUTO_SEND, self::SENT_ONCE,
-    ];
-
     /** The answers for every product that has none of its own. */
     public static function defaults()
     {

@@ -4,10 +4,6 @@
  * vendor's WP admin offers the update; a marked pre-release serves as the staging channel (opt-in via a
  * constant). No wordpress.org listing needed. Reads the public Releases API; no token required for a
  * public repo, and the check is cached to respect rate limits.
- *
- * Since 0.6.3 every package is checked against the SHA-256 digest the release workflow publishes beside
- * it before WordPress unpacks it (verified_download). 0.6.2 and earlier install without that check, so
- * the step up to 0.6.3 is the last unchecked one.
  */
 
 if (! defined('ABSPATH')) {
@@ -24,7 +20,6 @@ class SGY_Connect_Updater
     {
         add_filter('pre_set_site_transient_update_plugins', [$this, 'inject_update']);
         add_filter('plugins_api', [$this, 'plugin_info'], 20, 3);
-        add_filter('upgrader_source_selection', [$this, 'fix_source_dir'], 10, 4);
         add_filter('upgrader_pre_download', [$this, 'verified_download'], 10, 4);
     }
 
@@ -33,7 +28,7 @@ class SGY_Connect_Updater
 
     /**
      * Download OUR update package ourselves and install it only if its SHA-256 matches the digest the
-     * release workflow published beside it (`<zip name>.sha256`). Anything else fails closed: no
+     * release script published beside it (`<zip name>.sha256`). Anything else fails closed: no
      * digest, an unreadable digest, a package outside this repository's releases, or a mismatch all
      * stop the update with an error, and nothing is unpacked.
      *
@@ -88,29 +83,6 @@ class SGY_Connect_Updater
         return is_string($package) && strpos($package, 'github.com/' . self::REPO . '/') !== false;
     }
 
-    /**
-     * GitHub's source zipball extracts to a commit-named folder (e.g. Surplus-GY-sgy-connect-woo-<sha>/),
-     * and even an asset zip may not be named "sgy-connect". WordPress installs a plugin into a folder named
-     * after the zip's top directory, so without this the update would land in the wrong folder and
-     * deactivate the plugin. Rename the extracted source to the plugin's own slug during OUR update only.
-     */
-    public function fix_source_dir($source, $remote_source, $upgrader, $hook_extra = [])
-    {
-        if (empty($hook_extra['plugin']) || $hook_extra['plugin'] !== SGY_CONNECT_BASENAME) {
-            return $source;
-        }
-        $desired = trailingslashit($remote_source) . 'sgy-connect';
-        if (untrailingslashit($source) === untrailingslashit($desired)) {
-            return $source;
-        }
-        global $wp_filesystem;
-        if ($wp_filesystem && $wp_filesystem->move($source, $desired, true)) {
-            return trailingslashit($desired);
-        }
-
-        return $source;
-    }
-
     private function latest_release()
     {
         $cached = get_transient(self::TRANSIENT);
@@ -143,11 +115,7 @@ class SGY_Connect_Updater
         return $data;
     }
 
-    /**
-     * The built .zip asset that has a published `.sha256` digest beside it, or '' when there is none.
-     * The source zipball is no longer a fallback: it has no digest, so verified_download() would
-     * refuse it, and offering an update that can only fail helps nobody.
-     */
+    /** The built .zip asset that has a published `.sha256` digest beside it, or '' when there is none. */
     private function zip_url($release)
     {
         if (empty($release['assets']) || ! is_array($release['assets'])) {

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Build and publish a plugin release from a clean checkout of the tag's commit, the same files as
-# .github/workflows/build-release.yml: the versioned zip, the stable-name zip and a SHA-256 file beside each.
-# The updater (0.6.3 and later) installs only a zip whose .sha256 matches.
+# Build and publish a plugin release from a clean checkout of the tag's commit: the versioned zip, the stable-name zip and
+# a SHA-256 file beside each. The updater installs only a zip whose .sha256 matches.
+# WordPress names the plugin's folder after the zip's top entry, so the zip holds sgy-connect/ and not its bare contents.
+# The Download buttons use releases/latest/download/sgy-connect.zip, so a release without the stable name breaks them.
 #   scripts/build-release.sh v0.6.3 [--publish]
 set -euo pipefail
 TAG="${1:?usage: build-release.sh vX.Y.Z [--publish]}"

@@ -3,25 +3,17 @@
 
 defined('ABSPATH') || exit;
 
-class SGY_Connect_Bulk
+class SGY_Connect_Bulk extends SGY_Connect_Job
 {
     const HOOK = 'sgy_connect_bring_in_page';
     const OPTION = 'sgy_connect_import_job';
     const LOCK = 'sgy_connect_import_start_lock';
+    const LOCK_SECONDS = 600;
+    const RETRY_SECONDS = 30;
 
     /** Few, because each product's pictures are downloaded while it is made. */
     const PER_PAGE = 5;
     const TRIES = 5;
-
-    public static function register()
-    {
-        add_action(self::HOOK, [__CLASS__, 'step'], 10, 0);
-    }
-
-    public static function job()
-    {
-        return (array) get_option(self::OPTION, []) + ['status' => 'idle', 'updated' => 0, 'total' => 0, 'done' => 0];
-    }
 
     public static function start()
     {
@@ -37,57 +29,12 @@ class SGY_Connect_Bulk
         return $job;
     }
 
-    public static function stop()
+    protected static function may_run()
     {
-        $job = self::job();
-        if ($job['status'] === 'running') {
-            update_option(self::OPTION, ['status' => 'stopped'] + $job, false);
-        }
-        as_unschedule_all_actions(self::HOOK, null, SGY_Connect_Sync::GROUP);
+        return SGY_Connect_Connection::ready();
     }
 
-    /** For the open page, which does the next step itself where the shop's own queue is not running. */
-    public static function progress()
-    {
-        $job = self::job();
-        if ($job['status'] === 'running' && time() - $job['updated'] > 15) {
-            self::step();
-            $job = self::job();
-        }
-
-        return $job;
-    }
-
-    public static function step()
-    {
-        $since = SGY_Connect_Claim::value(self::LOCK);
-        if ($since !== null && time() - $since > 600) {
-            SGY_Connect_Claim::release(self::LOCK);
-        }
-        if (SGY_Connect_Claim::take(self::LOCK, time()) === false) {
-            return;
-        }
-        try {
-            wp_cache_delete(self::OPTION, 'options');
-            $job = self::job();
-            if ($job['status'] !== 'running' || ! SGY_Connect_Connection::ready()) {
-                return;
-            }
-            $job = self::advance($job);
-            wp_cache_delete(self::OPTION, 'options');
-            if (self::job()['status'] !== 'running' && $job['status'] === 'running') {
-                $job['status'] = 'stopped';
-            }
-            update_option(self::OPTION, ['updated' => time()] + $job, false);
-            if ($job['status'] === 'running') {
-                as_schedule_single_action(time() + 30 * $job['tries'], self::HOOK, [], SGY_Connect_Sync::GROUP);
-            }
-        } finally {
-            SGY_Connect_Claim::release(self::LOCK);
-        }
-    }
-
-    private static function advance(array $job)
+    protected static function advance(array $job)
     {
         $catalogue = new SGY_Connect_Catalogue(new SGY_Connect_Client());
         // Oldest first, so that a product added on Surplus-GY meanwhile does not push others onto a page already done.

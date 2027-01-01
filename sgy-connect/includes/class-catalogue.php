@@ -411,7 +411,7 @@ class SGY_Connect_Catalogue
         }
     }
 
-    private static function standing_of(array $row)
+    public static function standing_of(array $row)
     {
         $approval = (int) (isset($row['approval_status']) ? $row['approval_status'] : 0);
         $listed = (int) (isset($row['status']) ? $row['status'] : 0);

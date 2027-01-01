@@ -3,7 +3,7 @@
  * Surplus-GY Vendor Connect API client. Signs every request exactly the way the server verifies it
  * (STORE_CONNECT_BLUEPRINT.md §5 / the server's ConnectApiAuth middleware): HMAC-SHA256 over
  * "timestamp\nMETHOD\npath?query\nrawBody" with the store secret, plus X-SGY-Timestamp and, on mutating
- * calls, a caller-supplied X-SGY-Idempotency key. The base URL is derived from the key prefix, so the key
+ * calls, a fresh X-SGY-Idempotency key. The base URL is derived from the key prefix, so the key
  * chooses staging vs prod with no separate build.
  */
 
@@ -89,9 +89,6 @@ class SGY_Connect_Client
     /** The base URL to call, or '' when a live key has been pointed at a host it may not use. */
     private function base_url()
     {
-        // A live key talks to production; anything else (test key) to staging. An explicit override is
-        // honoured for local development against a custom host, and for a live key only on Surplus's
-        // own domains (base_allowed).
         if ($this->base !== '') {
             return self::base_allowed($this->base, $this->environment()) ? rtrim($this->base, '/') : '';
         }
@@ -101,27 +98,27 @@ class SGY_Connect_Client
 
     public function get($path, array $query = [])
     {
-        return $this->request('GET', $path, $query, null, null);
+        return $this->request('GET', $path, $query, null);
     }
 
-    public function post($path, array $body, $idempotencyKey = null)
+    public function post($path, array $body)
     {
-        return $this->request('POST', $path, [], $body, $idempotencyKey);
+        return $this->request('POST', $path, [], $body);
     }
 
-    public function patch($path, array $body, $idempotencyKey = null)
+    public function patch($path, array $body)
     {
-        return $this->request('PATCH', $path, [], $body, $idempotencyKey);
+        return $this->request('PATCH', $path, [], $body);
     }
 
-    public function put($path, array $body, $idempotencyKey = null)
+    public function put($path, array $body)
     {
-        return $this->request('PUT', $path, [], $body, $idempotencyKey);
+        return $this->request('PUT', $path, [], $body);
     }
 
     public function delete($path, array $body = [])
     {
-        return $this->request('DELETE', $path, [], $body, null);
+        return $this->request('DELETE', $path, [], $body);
     }
 
     /**
@@ -129,7 +126,7 @@ class SGY_Connect_Client
      *
      * @return array{ok:bool, status:int, data:array, error:?string}
      */
-    private function request($method, $path, array $query, $body, $idempotencyKey)
+    private function request($method, $path, array $query, $body)
     {
         if (! $this->is_configured()) {
             return ['ok' => false, 'status' => 0, 'data' => [], 'error' => 'not_configured'];
@@ -156,16 +153,9 @@ class SGY_Connect_Client
         ];
         if (in_array(strtoupper($method), ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
             $headers['Content-Type'] = 'application/json';
-            // A FRESH key per call by default. The idempotency key must identify one user-initiated
-            // ATTEMPT, never the content: a content-derived key made the server dedup legitimately-distinct
-            // operations (a force-sync re-run, or a stock/price value returning to an earlier state, would
-            // replay a stale 48h-cached response and silently do nothing). Store Connect is app-level
-            // idempotent anyway (import upserts by external_id, sync/patch is a set-operation, force-sync is
-            // meant to re-run), so re-executing a genuine retry is safe. A caller may still pass an explicit
-            // stable key to dedup a specific retry of the exact same logical job.
-            $headers['X-SGY-Idempotency'] = $idempotencyKey !== null
-                ? $idempotencyKey
-                : (function_exists('wp_generate_uuid4') ? wp_generate_uuid4() : bin2hex(random_bytes(16)));
+            // Never derived from the content: Surplus-GY replays the stored answer to a key for 48 hours, so a
+            // price that returns to an earlier value would do nothing.
+            $headers['X-SGY-Idempotency'] = wp_generate_uuid4();
         }
 
         $args = [
