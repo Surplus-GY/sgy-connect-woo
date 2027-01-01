@@ -31,7 +31,7 @@ class SGY_Connect_Exporter
 
         SGY_Connect_Logger::log('outbound', 'export_csv', 'ok', 'exported product CSV');
 
-        // Sends the CSV headers + body and exits.
+        $exporter->generate_file(); // export() sends only what this has written
         $exporter->export();
     }
 }
