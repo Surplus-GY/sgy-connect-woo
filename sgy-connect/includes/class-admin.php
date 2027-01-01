@@ -60,12 +60,14 @@ class SGY_Connect_Admin
         register_setting('sgy_connect_answers', SGY_Connect_Settings::DEFAULTS, ['sanitize_callback' => ['SGY_Connect_Settings', 'clean_defaults'], 'default' => []]);
         register_setting('sgy_connect_answers', SGY_Connect_Settings::AUTO_SEND, ['sanitize_callback' => function ($v) { return $v === 'yes' ? 'yes' : 'no'; }]);
         add_filter('option_page_capability_sgy_connect_answers', function () { return 'manage_woocommerce'; });
-        // A new answer goes to every product that has none of its own.
-        add_action('update_option_' . SGY_Connect_Settings::DEFAULTS, function () {
+        // A new answer goes to every product that has none of its own. WordPress reports the first save as an added option.
+        $send = function () {
             if (SGY_Connect_Connection::ready()) {
                 SGY_Connect_Sync::start_check('night');
             }
-        });
+        };
+        add_action('add_option_' . SGY_Connect_Settings::DEFAULTS, $send);
+        add_action('update_option_' . SGY_Connect_Settings::DEFAULTS, $send);
     }
 
     public function assets()

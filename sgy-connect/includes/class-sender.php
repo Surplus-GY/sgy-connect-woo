@@ -108,7 +108,7 @@ class SGY_Connect_Sender
                 return;
             }
             if (! SGY_Connect_Connection::introduced()) {
-                self::stop(__('Surplus-GY could not be told where this shop is, which has to come first. Press Continue in a few minutes.', 'sgy-connect'));
+                self::stop(__('Surplus-GY could not be told where this shop is, which has to come first. Press Carry on in a few minutes.', 'sgy-connect'));
 
                 return;
             }
