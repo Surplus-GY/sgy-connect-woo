@@ -1,12 +1,6 @@
 <?php
 
-/**
- * One-click product CSV export, wrapped around WooCommerce's own exporter so the file re-imports
- * cleanly anywhere. This exists so a vendor who does not know about Woo's built-in Tools -> Export
- * can get their catalogue out with a single button inside the Surplus-GY plugin.
- *
- * @package SGY_Connect
- */
+/** The shop's products as a CSV file, in one press, for a seller who does not know WooCommerce's own Tools, Export. */
 
 defined('ABSPATH') || exit;
 
@@ -20,11 +14,7 @@ class SGY_Connect_Exporter
         add_action('admin_post_' . self::ACTION, [$this, 'download']);
     }
 
-    /**
-     * Stream a full product CSV download. Uses WC_Product_CSV_Exporter so the columns match Woo's
-     * native import/export format. Synchronous (one pass) which is fine for a vendor catalogue; the
-     * high limit covers all but the very largest stores, who can still use Woo's batched Tools -> Export.
-     */
+    /** One pass, where WooCommerce would take 50 at a time. A very large shop uses Tools, Export instead. */
     public function download()
     {
         if (! current_user_can('manage_woocommerce')) {
@@ -33,28 +23,15 @@ class SGY_Connect_Exporter
 
         check_admin_referer(self::ACTION);
 
-        if (! class_exists('WC_Product_CSV_Exporter')) {
-            $path = WC_ABSPATH . 'includes/export/class-wc-product-csv-exporter.php';
-            if (is_readable($path)) {
-                include_once $path;
-            }
-        }
-
-        if (! class_exists('WC_Product_CSV_Exporter')) {
-            wp_die(esc_html__('The WooCommerce exporter is not available on this site.', 'sgy-connect'));
-        }
-
+        include_once WC_ABSPATH . 'includes/export/class-wc-product-csv-exporter.php'; // WooCommerce does not autoload it
         $exporter = new WC_Product_CSV_Exporter();
         $exporter->set_page(1);
-        // Export everything in one pass. Woo defaults to 50/page; lift the ceiling for a one-click.
-        if (method_exists($exporter, 'set_limit')) {
-            $exporter->set_limit(1000000);
-        }
+        $exporter->set_limit(1000000);
         $exporter->set_filename('surplus-gy-products-' . gmdate('Y-m-d') . '.csv');
 
         SGY_Connect_Logger::log('outbound', 'export_csv', 'ok', 'exported product CSV');
 
-        // Sends the CSV headers + body and exits.
+        $exporter->generate_file(); // export() sends only what this has written
         $exporter->export();
     }
 }

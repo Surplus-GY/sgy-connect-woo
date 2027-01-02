@@ -89,11 +89,10 @@ class SGY_Connect_Webhook
                 SGY_Connect_Link::set($productId, 'missing', isset($data['missing_fields']) ? (array) $data['missing_fields'] : []);
                 break;
             case 'product.updated':
-                $approval = (int) (isset($data['approval_status']) ? $data['approval_status'] : 0);
-                $listed = (int) (isset($data['status']) ? $data['status'] : 0);
-                SGY_Connect_Link::set($productId, 'approval', $approval === 1 ? 'approved' : ($approval === 0 ? 'pending' : 'rejected'));
-                SGY_Connect_Link::set($productId, 'listed', $listed);
-                SGY_Connect_Link::set($productId, 'url', $approval === 1 && $listed === 1 && ! empty($data['url']) ? esc_url_raw($data['url']) : '');
+                $now = SGY_Connect_Catalogue::standing_of($data);
+                SGY_Connect_Link::set($productId, 'approval', $now['approval']);
+                SGY_Connect_Link::set($productId, 'listed', $now['status']);
+                SGY_Connect_Link::set($productId, 'url', $now['url']);
                 SGY_Connect_Link::set($productId, 'price_paused', empty($data['price_sync_paused']) ? 0 : 1);
                 // This shop is in charge of what it sent itself. Only a product that began on Surplus-GY follows it: the
                 // queued job sends this shop's own changes first and then takes the present state from the answer.
